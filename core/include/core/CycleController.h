@@ -1,0 +1,93 @@
+#pragma once
+
+#include "core/A0Calculator.h"
+#include "core/PhaseConfig.h"
+#include "core/SensorValidator.h"
+#include "hal/IButton.h"
+#include "hal/IClock.h"
+#include "hal/IDoorLock.h"
+#include "hal/IDoorSensor.h"
+#include "hal/IHeater.h"
+#include "hal/IPump.h"
+#include "hal/ITemperatureSensor.h"
+#include "hal/IWaterLevelSensor.h"
+
+#include <cstdint>
+
+namespace wdc {
+
+enum class State {
+    Idle,
+    DoorLocked,
+    PreWash,
+    Wash,
+    Rinse,
+    ThermalDisinfection,
+    Drying,
+    Complete,
+};
+
+struct CycleHal {
+    ITemperatureSensor& temperatureA;
+    ITemperatureSensor& temperatureB;
+    IWaterLevelSensor& waterLevel;
+    IDoorSensor& door;
+    IDoorLock& doorLock;
+    IHeater& heater;
+    IPump& pump;
+    IButton& startButton;
+    IButton& emergencyStop;
+    IClock& clock;
+};
+
+class CycleController {
+public:
+    CycleController(const CycleConfig& config, const CycleHal& hal);
+
+    void update();
+
+    State state() const;
+    double lowestTemperatureC() const;
+    double highestTemperatureC() const;
+    double a0() const;
+
+private:
+    void readInputs();
+    void runPhaseLogic();
+    void writeOutputs();
+
+    void enterState(State next);
+    void updateRangeReached(const PhaseConfig& phase);
+    bool holdTimeElapsed(const PhaseConfig& phase) const;
+    void accumulateA0();
+    bool startAllowed() const;
+    bool chamberCoolEnoughToUnlock() const;
+    bool heaterDemand(const PhaseConfig& phase) const;
+    bool isRunning() const;
+    const PhaseConfig* phaseConfigFor(State state) const;
+
+    CycleConfig config_;
+    CycleHal hal_;
+    SensorValidator validator_;
+    A0Calculator a0_;
+
+    State state_ = State::Idle;
+
+    SensorReadings readings_;
+    bool doorClosed_ = false;
+    bool emergencyStopPressed_ = false;
+    bool startPressed_ = false;
+    // Starts true so that a button held at power-up is not taken as a press.
+    bool startWasPressed_ = true;
+
+    std::uint64_t nowMs_ = 0;
+    std::uint64_t lastUpdateMs_ = 0;
+    std::uint64_t elapsedMs_ = 0;
+    bool hasUpdated_ = false;
+
+    bool rangeReached_ = false;
+    std::uint64_t holdStartMs_ = 0;
+    bool heaterOn_ = false;
+};
+
+}  // namespace wdc
