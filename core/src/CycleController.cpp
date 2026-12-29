@@ -10,8 +10,12 @@ CycleController::CycleController(const CycleConfig& config, const CycleHal& hal)
 
 void CycleController::update() {
     readInputs();
-    // Fault checks will run here, before the phase logic.
-    runPhaseLogic();
+    const FaultCode fault = detectFault();
+    if (fault != FaultCode::None) {
+        enterSafeState(fault);
+    } else {
+        runPhaseLogic();
+    }
     writeOutputs();
 }
 
@@ -29,6 +33,10 @@ double CycleController::highestTemperatureC() const {
 
 double CycleController::a0() const {
     return a0_.value();
+}
+
+FaultCode CycleController::faultCode() const {
+    return faultCode_;
 }
 
 void CycleController::readInputs() {
@@ -59,9 +67,8 @@ void CycleController::runPhaseLogic() {
         }
         break;
     case State::DoorLocked:
-        if (doorClosed_) {
-            enterState(State::PreWash);
-        }
+        // An open door is already caught as DOOR_OPENED by the fault checks.
+        enterState(State::PreWash);
         break;
     case State::PreWash:
         if (holdTimeElapsed(config_.preWash)) {
@@ -94,6 +101,14 @@ void CycleController::runPhaseLogic() {
             enterState(State::Idle);
         }
         break;
+    case State::SafeState:
+        if (startPressed_) {
+            acknowledged_ = true;
+        }
+        if (acknowledged_ && !emergencyStopPressed_ && chamberCoolEnoughToUnlock()) {
+            enterState(State::Idle);
+        }
+        break;
     }
 }
 
@@ -101,8 +116,7 @@ void CycleController::writeOutputs() {
     const PhaseConfig* phase = phaseConfigFor(state_);
     heaterOn_ = phase != nullptr && phase->heaterControlled && heaterDemand(*phase);
     const bool pumpOn = phase != nullptr && phase->pumpOn;
-    // Also applies in Idle: after a power loss the chamber may still be hot.
-    const bool doorLocked = isRunning() || !chamberCoolEnoughToUnlock();
+    const bool doorLocked = !doorMayUnlock();
 
     hal_.heater.setOn(heaterOn_);
     hal_.pump.setOn(pumpOn);
@@ -113,12 +127,35 @@ void CycleController::writeOutputs() {
     }
 }
 
+FaultCode CycleController::detectFault() const {
+    if (!isRunning()) {
+        return FaultCode::None;
+    }
+    // Priority order from the fault table in docs/design.md.
+    if (emergencyStopPressed_) {
+        return FaultCode::EmergencyStop;
+    }
+    if (!doorClosed_) {
+        return FaultCode::DoorOpened;
+    }
+    return FaultCode::None;
+}
+
+void CycleController::enterSafeState(FaultCode code) {
+    if (faultCode_ == FaultCode::None) {
+        faultCode_ = code;
+    }
+    acknowledged_ = false;
+    enterState(State::SafeState);
+}
+
 void CycleController::enterState(State next) {
     state_ = next;
     rangeReached_ = false;
     heaterOn_ = false;
     if (next == State::DoorLocked) {
         a0_.reset();
+        faultCode_ = FaultCode::None;
     }
 }
 
@@ -155,6 +192,13 @@ bool CycleController::chamberCoolEnoughToUnlock() const {
     return readings_.validCount > 0 && readings_.highestC < config_.doorUnlockBelowC;
 }
 
+bool CycleController::doorMayUnlock() const {
+    // Also applies in Idle: after a power loss the chamber may still be hot.
+    // SafeState keeps the door locked until the fault is acknowledged.
+    const bool stateAllowsUnlock = state_ == State::Idle || state_ == State::Complete;
+    return stateAllowsUnlock && chamberCoolEnoughToUnlock();
+}
+
 bool CycleController::heaterDemand(const PhaseConfig& phase) const {
     if (readings_.validCount == 0) {
         return false;
@@ -187,6 +231,7 @@ const PhaseConfig* CycleController::phaseConfigFor(State state) const {
     case State::Idle:
     case State::DoorLocked:
     case State::Complete:
+    case State::SafeState:
         return nullptr;
     }
     return nullptr;

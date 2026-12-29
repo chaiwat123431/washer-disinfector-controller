@@ -128,7 +128,8 @@ the heater is controlled.
 | 8 | A0_NOT_REACHED | ThermalDisinfection hold time done with A0 below target | ThermalDisinfection |
 
 In SafeState the heater and pump are off, the result is FAIL and the door stays
-locked until the chamber is cool.
+locked until the fault is acknowledged, the chamber is below 50 C (S) and the
+e-stop is released.
 
 ## DR-003: State machine with enum class and switch
 
@@ -166,7 +167,10 @@ fault is meaningless when the sensors are invalid or disagree.
 **Decision:** A start needs a new Start press in Idle and all start conditions
 from the transition table. A refused start stays in Idle and is not a fault. In
 SafeState, a Start/Reset press is remembered as the acknowledge, even while the
-chamber is still hot. A new cycle always needs a new, separate press in Idle.
+chamber is still hot. Only a new press made after entering SafeState counts: a
+button held since before the fault, or pressed in the same update that found
+the fault, is not an acknowledge. The acknowledge never starts a cycle. A new
+cycle always needs a new, separate press in Idle.
 
 **Why:** Checking the sensors and the PreWash range before starting avoids a
 cycle that would fault at once, for example with a chamber still at 48 C. A
@@ -188,14 +192,16 @@ does not open on a hot chamber, and a missing reading never unlocks the door.
 ## DR-008: Door unlock temperature
 
 **Decision:** The door unlocks below 50 C (S), after a FAIL and also after a
-PASS. The rule applies in every state, including Idle: outside DoorLocked to
-Drying, the door is unlocked only when the door temperature (DR-007) is below
-50 C.
+PASS. The rule applies in every state, including Idle: in Idle and Complete,
+the door is unlocked only when the door temperature (DR-007) is below 50 C. In
+SafeState the door also needs the fault to be acknowledged and the e-stop to be
+released, so it unlocks only when the controller returns to Idle.
 
 **Why:** Hot water and a hot load can burn the operator. After a power loss the
 controller restarts in Idle with a possibly hot chamber, so Idle must not
-unlock the door by default. 50 C is a simulator assumption, not a value from a
-standard.
+unlock the door by default. Being cool is not enough after a fault: nobody
+should take out a failed load without acknowledging it. 50 C is a simulator
+assumption, not a value from a standard.
 
 ## DR-009: Monotonic clock for control
 
@@ -351,11 +357,10 @@ min/max logic).
 
 ## DR-015: CycleController and PhaseConfig
 
-**Implementation status: fault detection is not implemented yet.** The
-controller runs the normal path only, from Idle to Complete and back to Idle.
-Until the fault detection PR, a situation that should be a fault does not enter
-SafeState. For example, ThermalDisinfection waits while A0 is below the target
-instead of raising A0_NOT_REACHED, and an opened door does not stop the cycle.
+**Implementation status: only EMERGENCY_STOP and DOOR_OPENED are detected
+(DR-016).** The other faults are not implemented yet. Until then, for example,
+ThermalDisinfection waits while A0 is below the target instead of raising
+A0_NOT_REACHED.
 
 **Decision:**
 - `CycleConfig` holds one `PhaseConfig` per phase with every value from the
@@ -380,3 +385,23 @@ state means no transition can leave the heater on by mistake.
 
 **Alternatives:** Ten constructor parameters (easy to mix up two of the same
 type), setting outputs inside each transition (easy to forget one).
+
+## DR-016: Safe state
+
+**Decision:**
+- `FaultCode` is an `enum class`, listed in priority order after `None`.
+- `update()` runs `detectFault()` after reading inputs. It checks only in
+  DoorLocked to Drying and returns the highest priority fault. If there is one,
+  `enterSafeState(code)` is called and the phase logic is skipped in that
+  update, so `writeOutputs()` sets safe outputs in the same update.
+- `enterSafeState()` is the only way into SafeState. It stores the code only if
+  none is stored yet, clears the acknowledge and enters SafeState. The code is
+  kept, and readable with `faultCode()`, until the next cycle starts.
+- In SafeState, a new Start/Reset press sets the acknowledge. SafeState returns
+  to Idle when it is acknowledged, the chamber is cool and the e-stop is
+  released.
+
+**Why:** Skipping the phase logic means a fault can never be followed by a
+transition in the same update, for example from Wash to Rinse. One entry
+function keeps the first fault code and the safe outputs consistent for every
+fault.
