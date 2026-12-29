@@ -64,16 +64,21 @@ and documented in `docs/cycle-record.md`.
 
 ## Git workflow
 - Never commit directly to main, except the initial commit.
-- One branch per step, created from an up-to-date main.
+- One branch and one PR per step, created from an up-to-date main.
 - Branch names: type/short-description, lowercase, hyphens, 2-4 words.
   Types: feat, fix, docs, test, chore, ci.
 - Never use "day 1" or "step 2" in branch, commit or PR titles.
-- Tell me the branch name and wait for my OK before creating it.
 - Conventional commit messages. Build and tests must pass before every commit.
-- One PR per branch, squash merge, then delete the branch. I merge it myself.
+- Claude reviews and merges every PR:
+  1. Re-read the full diff against CLAUDE.md and `docs/design.md`.
+  2. Merge only if build, tests and CI checks pass.
+  3. Fix real problems first. Never weaken or delete a test to make it pass.
+  4. Squash merge, delete the branch, update main.
 
 ## Working rules
-- One step at a time, then stop and wait for my OK.
+- One step at a time. Stop and ask me only if a design decision has to change.
+- After each merge, give me a short summary in Thai: what changed, why, and
+  one interview question with its answer.
 - Everything in the repo is in English. Talk to me in Thai in the chat.
 - Never mention a company or job posting in code, docs, commits or PRs.
 - Comments must be natural and rare: explain why, not what.
