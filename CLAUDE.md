@@ -69,16 +69,10 @@ and documented in `docs/cycle-record.md`.
   Types: feat, fix, docs, test, chore, ci.
 - Never use "day 1" or "step 2" in branch, commit or PR titles.
 - Conventional commit messages. Build and tests must pass before every commit.
-- Claude reviews and merges every PR:
-  1. Re-read the full diff against CLAUDE.md and `docs/design.md`.
-  2. Merge only if build, tests and CI checks pass.
-  3. Fix real problems first. Never weaken or delete a test to make it pass.
-  4. Squash merge, delete the branch, update main.
+- Merge only when build, tests and CI checks pass. Squash merge, then delete
+  the branch.
 
 ## Working rules
-- One step at a time. Stop and ask me only if a design decision has to change.
-- After each merge, give me a short summary in Thai: what changed, why, and
-  one interview question with its answer.
-- Everything in the repo is in English. Talk to me in Thai in the chat.
+- Everything in the repo is in English.
 - Never mention a company or job posting in code, docs, commits or PRs.
 - Comments must be natural and rare: explain why, not what.
