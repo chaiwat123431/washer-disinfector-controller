@@ -13,3 +13,6 @@ compile_commands.json
 
 # OS files
 .DS_Store
+
+# Personal Claude Code instructions
+CLAUDE.local.md
