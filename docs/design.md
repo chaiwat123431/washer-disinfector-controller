@@ -85,8 +85,12 @@ its own value of the state enum.
 | DoorLocked to Drying | SafeState | Any fault, see the fault table. |
 | SafeState | Idle | Acknowledge received, door temperature below 50 C (S) and e-stop released. The door is unlocked. |
 
-The hold timer starts when the temperature first enters the phase range, or at
-phase start if it is already in range.
+The hold timer starts at the first update of a phase in which the temperature
+is inside the phase range, so it starts one update after phase entry if the
+temperature is already in range.
+
+The door lock rule (DR-008) applies in every state, so the door can also stay
+locked in Idle.
 
 ## Phase configuration
 
@@ -174,8 +178,9 @@ starting a new cycle.
 **Decision:**
 - Lowest reading for A0, heater control and minTemp checks.
 - Highest reading for door unlock and maxTemp checks.
-- In SafeState or Complete, if only one sensor is valid, its reading is used for
-  the door. If none is valid, the door stays locked.
+- Outside a running cycle (Idle, Complete, SafeState), if only one sensor is
+  valid, its reading is used for the door. If none is valid, the door stays
+  locked.
 
 **Why:** Each choice takes the safer side. A0 is not overestimated, the door
 does not open on a hot chamber, and a missing reading never unlocks the door.
@@ -183,10 +188,14 @@ does not open on a hot chamber, and a missing reading never unlocks the door.
 ## DR-008: Door unlock temperature
 
 **Decision:** The door unlocks below 50 C (S), after a FAIL and also after a
-PASS.
+PASS. The rule applies in every state, including Idle: outside DoorLocked to
+Drying, the door is unlocked only when the door temperature (DR-007) is below
+50 C.
 
-**Why:** Hot water and a hot load can burn the operator. 50 C is a simulator
-assumption, not a value from a standard.
+**Why:** Hot water and a hot load can burn the operator. After a power loss the
+controller restarts in Idle with a possibly hot chamber, so Idle must not
+unlock the door by default. 50 C is a simulator assumption, not a value from a
+standard.
 
 ## DR-009: Monotonic clock for control
 
@@ -221,6 +230,10 @@ A0 = sum of 10^((T - 80) / z) * dt
 - `A0Calculator` takes the minimum temperature in its constructor and ignores
   samples below it, non-finite values (NaN means no reading) and zero or
   negative elapsed time. The caller picks the reading and the phase.
+- Time without measurements does not count. If more than 1 s (S) passed since
+  the previous update, that interval adds nothing to A0. Otherwise a stalled
+  control loop would credit a whole gap with the temperature measured at its
+  end. An interval of exactly 1 s still counts.
 
 **A0_NOT_REACHED is an independent final check.** With the default config it
 cannot happen: in the 90 to 95 C band, 300 s always gives A0 >= 3000, and a drop
@@ -335,3 +348,35 @@ readings. The controller decides which status becomes which fault.
 **Alternatives:** Validating inside the HAL (each platform would repeat the
 logic), returning only a status (the controller would have to repeat the
 min/max logic).
+
+## DR-015: CycleController and PhaseConfig
+
+**Implementation status: fault detection is not implemented yet.** The
+controller runs the normal path only, from Idle to Complete and back to Idle.
+Until the fault detection PR, a situation that should be a fault does not enter
+SafeState. For example, ThermalDisinfection waits while A0 is below the target
+instead of raising A0_NOT_REACHED, and an opened door does not stop the cycle.
+
+**Decision:**
+- `CycleConfig` holds one `PhaseConfig` per phase with every value from the
+  phase table, plus heater hysteresis, A0 settings, the 1 s A0 sample gap, the
+  door unlock temperature and `SensorConfig`. The default values are written as
+  a table in `PhaseConfig.h` so they can be compared with this document.
+- `CycleController` takes the config and a `CycleHal` struct of references to
+  the HAL objects. It owns no heap memory.
+- `update()` runs in this order: read inputs, (fault checks, later), phase
+  logic, write outputs.
+- `writeOutputs()` is the only place that sets the heater, pump and door lock,
+  and it derives them from the state, the phase config and the readings.
+- The Start button is edge detected. The previous button state starts as
+  "pressed", so a button held at power-up is not a press. A refused start is
+  not remembered.
+- Getters for state, lowest and highest temperature, and A0 are `const` for the
+  display.
+
+**Why:** A struct of references keeps the constructor readable with ten HAL
+objects, and references cannot be null. Writing outputs in one place from the
+state means no transition can leave the heater on by mistake.
+
+**Alternatives:** Ten constructor parameters (easy to mix up two of the same
+type), setting outputs inside each transition (easy to forget one).
