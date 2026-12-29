@@ -99,6 +99,21 @@ protected:
         expectOutputs(false, false, true);
     }
 
+    const PhaseConfig& phaseConfig(State state) const {
+        switch (state) {
+        case State::PreWash:
+            return config.preWash;
+        case State::Wash:
+            return config.wash;
+        case State::Rinse:
+            return config.rinse;
+        case State::ThermalDisinfection:
+            return config.thermalDisinfection;
+        default:
+            return config.drying;
+        }
+    }
+
     void pressAcknowledge() {
         startButton.pressed = true;
         step();
@@ -184,19 +199,6 @@ TEST_F(CycleControllerTest, ThermalDisinfectionMovesToDryingAfterHoldTimeAndA0) 
 
     step();
     EXPECT_EQ(controller->state(), State::Drying);
-}
-
-TEST_F(CycleControllerTest, ThermalDisinfectionWaitsWhileA0IsBelowTarget) {
-    config.a0Target = 1e9;
-    createController();
-    step();
-    advanceTo(State::ThermalDisinfection);
-    setTemperature(92.0);
-
-    runFor(400'000);
-
-    // A0_NOT_REACHED is added with fault detection.
-    EXPECT_EQ(controller->state(), State::ThermalDisinfection);
 }
 
 TEST_F(CycleControllerTest, DryingMovesToCompleteAfterHoldTime) {
@@ -706,6 +708,247 @@ TEST_F(CycleControllerTest, SecondFaultNeedsItsOwnAcknowledge) {
     runFor(1'000);
 
     expectSafeState(FaultCode::DoorOpened);
+}
+
+// Fault detection
+
+TEST_P(CycleControllerRunningStateTest, InvalidSensorEntersSafeState) {
+    advanceTo(GetParam());
+    temperatureA.temperatureC = kNaN;
+
+    step();
+
+    expectSafeState(FaultCode::SensorInvalid);
+}
+
+TEST_P(CycleControllerRunningStateTest, SensorDisagreementEntersSafeState) {
+    advanceTo(GetParam());
+    temperatureB.temperatureC = temperatureA.temperatureC + 2.01;
+
+    step();
+
+    expectSafeState(FaultCode::SensorDisagreement);
+}
+
+class CycleControllerPhaseTest : public CycleControllerTest,
+                                 public ::testing::WithParamInterface<State> {};
+
+INSTANTIATE_TEST_SUITE_P(Phases, CycleControllerPhaseTest,
+                         ::testing::Values(State::PreWash, State::Wash, State::Rinse,
+                                           State::ThermalDisinfection, State::Drying));
+
+TEST_P(CycleControllerPhaseTest, TemperatureAboveMaximumEntersSafeState) {
+    advanceTo(GetParam());
+    setTemperature(phaseConfig(GetParam()).maxTempC + 0.01);
+
+    step();
+
+    expectSafeState(FaultCode::TempOutOfRange);
+}
+
+TEST_P(CycleControllerPhaseTest, TemperatureAtMaximumIsNoFault) {
+    advanceTo(GetParam());
+    setTemperature(phaseConfig(GetParam()).maxTempC);
+
+    step();
+
+    EXPECT_EQ(controller->faultCode(), FaultCode::None);
+    EXPECT_EQ(controller->state(), GetParam());
+}
+
+class CycleControllerWaterPhaseTest : public CycleControllerTest,
+                                      public ::testing::WithParamInterface<State> {};
+
+INSTANTIATE_TEST_SUITE_P(PhasesWithPump, CycleControllerWaterPhaseTest,
+                         ::testing::Values(State::PreWash, State::Wash, State::Rinse,
+                                           State::ThermalDisinfection));
+
+TEST_P(CycleControllerWaterPhaseTest, LowWaterLevelEntersSafeState) {
+    advanceTo(GetParam());
+    waterLevel.levelOk = false;
+
+    step();
+
+    expectSafeState(FaultCode::LowWaterLevel);
+}
+
+// A temperature below each phase range that is not a fault before the range
+// has been reached.
+double belowRangeC(State state) {
+    switch (state) {
+    case State::Wash:
+        return 45.0;
+    case State::ThermalDisinfection:
+        return 85.0;
+    default:
+        return 4.0;
+    }
+}
+
+TEST_P(CycleControllerWaterPhaseTest, HeaterTimeoutAfterMaxTimeToReach) {
+    advanceTo(GetParam());
+    setTemperature(belowRangeC(GetParam()));
+
+    runFor(phaseConfig(GetParam()).maxTimeToReachMs);
+    EXPECT_EQ(controller->state(), GetParam());
+    EXPECT_EQ(controller->faultCode(), FaultCode::None);
+
+    step();
+    expectSafeState(FaultCode::HeaterTimeout);
+}
+
+TEST_F(CycleControllerTest, TemperatureBelowMinimumAfterRangeReachedIsFault) {
+    advanceTo(State::Wash);
+    setTemperature(55.0);
+    step();
+
+    setTemperature(50.0);
+    step();
+    EXPECT_EQ(controller->faultCode(), FaultCode::None);
+
+    setTemperature(49.99);
+    step();
+    expectSafeState(FaultCode::TempOutOfRange);
+}
+
+TEST_F(CycleControllerTest, SensorDifferenceAtLimitIsNoFault) {
+    advanceTo(State::Wash);
+    temperatureA.temperatureC = 54.0;
+    temperatureB.temperatureC = 56.0;
+
+    step();
+
+    EXPECT_EQ(controller->faultCode(), FaultCode::None);
+}
+
+TEST_F(CycleControllerTest, PlausibleRangeLimitIsNoFault) {
+    advanceTo(State::Drying);
+    setTemperature(-10.0);
+    step();
+    EXPECT_EQ(controller->faultCode(), FaultCode::None);
+
+    temperatureA.temperatureC = -10.1;
+    step();
+    expectSafeState(FaultCode::SensorInvalid);
+}
+
+TEST_F(CycleControllerTest, NoTemperatureFaultInDoorLocked) {
+    pressStart();
+    setTemperature(96.0);
+
+    step();
+
+    EXPECT_EQ(controller->faultCode(), FaultCode::None);
+    EXPECT_EQ(controller->state(), State::PreWash);
+}
+
+TEST_F(CycleControllerTest, NoLowWaterFaultInDoorLockedOrDrying) {
+    pressStart();
+    waterLevel.levelOk = false;
+    step();
+    EXPECT_EQ(controller->faultCode(), FaultCode::None);
+
+    waterLevel.levelOk = true;
+    advanceTo(State::Drying);
+    waterLevel.levelOk = false;
+    runFor(10'000);
+    EXPECT_EQ(controller->state(), State::Drying);
+    EXPECT_EQ(controller->faultCode(), FaultCode::None);
+}
+
+TEST_F(CycleControllerTest, NoSensorOrWaterFaultInIdle) {
+    temperatureA.temperatureC = kNaN;
+    waterLevel.levelOk = false;
+    step();
+    EXPECT_EQ(controller->state(), State::Idle);
+
+    temperatureA.temperatureC = 20.0;
+    temperatureB.temperatureC = 30.0;
+    step();
+    EXPECT_EQ(controller->state(), State::Idle);
+    EXPECT_EQ(controller->faultCode(), FaultCode::None);
+}
+
+TEST_F(CycleControllerTest, NoSensorOrTemperatureFaultInComplete) {
+    advanceTo(State::Complete);
+    setTemperature(120.0);
+    waterLevel.levelOk = false;
+    step();
+    EXPECT_EQ(controller->state(), State::Complete);
+
+    temperatureA.temperatureC = kNaN;
+    step();
+    EXPECT_EQ(controller->state(), State::Complete);
+    EXPECT_EQ(controller->faultCode(), FaultCode::None);
+}
+
+TEST_F(CycleControllerTest, A0NotReachedWithShortHoldTime) {
+    config.thermalDisinfection.holdTimeMs = 10'000;
+    createController();
+    step();
+    advanceTo(State::ThermalDisinfection);
+    setTemperature(92.0);
+
+    runFor(10'000);
+    EXPECT_EQ(controller->state(), State::ThermalDisinfection);
+
+    step();
+    expectSafeState(FaultCode::A0NotReached);
+    EXPECT_LT(controller->a0(), config.a0Target);
+}
+
+TEST_F(CycleControllerTest, A0NotReachedAfterControlLoopStall) {
+    advanceTo(State::ThermalDisinfection);
+    setTemperature(92.0);
+    step();
+
+    // The hold time passes in one interval that adds no A0.
+    step(300'000);
+
+    expectSafeState(FaultCode::A0NotReached);
+}
+
+// Neighbouring faults in the priority list
+
+TEST_F(CycleControllerTest, DoorOpenedHasPriorityOverSensorInvalid) {
+    advanceTo(State::Wash);
+    door.closed = false;
+    temperatureA.temperatureC = kNaN;
+
+    step();
+
+    expectSafeState(FaultCode::DoorOpened);
+}
+
+TEST_F(CycleControllerTest, SensorDisagreementHasPriorityOverTemperatureOutOfRange) {
+    advanceTo(State::Wash);
+    temperatureA.temperatureC = 58.0;
+    temperatureB.temperatureC = 61.0;
+
+    step();
+
+    expectSafeState(FaultCode::SensorDisagreement);
+}
+
+TEST_F(CycleControllerTest, TemperatureOutOfRangeHasPriorityOverLowWater) {
+    advanceTo(State::Wash);
+    setTemperature(61.0);
+    waterLevel.levelOk = false;
+
+    step();
+
+    expectSafeState(FaultCode::TempOutOfRange);
+}
+
+TEST_F(CycleControllerTest, LowWaterHasPriorityOverHeaterTimeout) {
+    advanceTo(State::Wash);
+    setTemperature(45.0);
+    runFor(config.wash.maxTimeToReachMs);
+    waterLevel.levelOk = false;
+
+    step();
+
+    expectSafeState(FaultCode::LowWaterLevel);
 }
 
 }  // namespace

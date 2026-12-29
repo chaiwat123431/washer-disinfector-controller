@@ -66,9 +66,10 @@ private:
     bool holdTimeElapsed(const PhaseConfig& phase) const;
     void accumulateA0();
     bool startAllowed() const;
+    bool temperatureOutOfRange(const PhaseConfig& phase) const;
+    bool heaterTimedOut(const PhaseConfig& phase) const;
     bool chamberCoolEnoughToUnlock() const;
     bool doorMayUnlock() const;
-    bool heaterDemand(const PhaseConfig& phase) const;
     bool isRunning() const;
     const PhaseConfig* phaseConfigFor(State state) const;
 
@@ -83,6 +84,7 @@ private:
 
     SensorReadings readings_;
     bool doorClosed_ = false;
+    bool waterLevelOk_ = false;
     bool emergencyStopPressed_ = false;
     bool startPressed_ = false;
     // Starts true so that a button held at power-up is not taken as a press.
@@ -93,6 +95,7 @@ private:
     std::uint64_t elapsedMs_ = 0;
     bool hasUpdated_ = false;
 
+    std::uint64_t stateEnteredMs_ = 0;
     bool rangeReached_ = false;
     std::uint64_t holdStartMs_ = 0;
     bool heaterOn_ = false;
