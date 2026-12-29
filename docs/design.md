@@ -39,3 +39,204 @@ C++), a git submodule (more manual steps), a system-installed package (version
 differs between machines).
 
 **Trade-off:** The first configure needs network access.
+
+## Cycle state machine
+
+Values marked **(S)** are simulator assumptions chosen for this project. They
+do not come from a standard.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Running : Start accepted
+
+    state Running {
+        [*] --> DoorLocked
+        DoorLocked --> PreWash : door still closed
+        PreWash --> Wash : hold time done
+        Wash --> Rinse : hold time done
+        Rinse --> ThermalDisinfection : hold time done
+        ThermalDisinfection --> Drying : hold time done and A0 target reached
+        Drying --> [*] : drying time done
+    }
+
+    Running --> Complete : PASS
+    Running --> SafeState : any fault (FAIL)
+    Complete --> Idle : chamber cool, door unlocked
+    SafeState --> Idle : acknowledged, chamber cool, e-stop released
+```
+
+`Running` only groups the active states in the diagram. In code, each of them is
+its own value of the state enum.
+
+### Transitions
+
+| From | To | Condition |
+|---|---|---|
+| Idle | DoorLocked | New Start press in Idle, door closed, e-stop released, both sensors valid, in agreement and within the PreWash range. The door lock is then commanded. |
+| Idle | Idle | Start pressed but any start condition is false. The start is refused. This is not a fault. |
+| DoorLocked | PreWash | Next update, door still closed. (S) The HAL has no lock feedback and the chamber is assumed to fill instantly. |
+| PreWash | Wash | Temperature stayed in range for the hold time. |
+| Wash | Rinse | Temperature stayed in range for the hold time. |
+| Rinse | ThermalDisinfection | Temperature stayed in range for the hold time. |
+| ThermalDisinfection | Drying | Hold time done and A0 >= target. |
+| Drying | Complete | Drying time done. Result PASS, the cycle record is printed. |
+| Complete | Idle | Door temperature below 50 C (S). The door is unlocked. |
+| DoorLocked to Drying | SafeState | Any fault, see the fault table. |
+| SafeState | Idle | Acknowledge received, door temperature below 50 C (S) and e-stop released. The door is unlocked. |
+
+The hold timer starts when the temperature first enters the phase range, or at
+phase start if it is already in range.
+
+## Phase configuration
+
+All phases share one config struct. Setpoint and hysteresis are only used when
+the heater is controlled.
+
+| Phase | Temperature range | Hold time | Max time to reach range | Heater | Pump |
+|---|---|---|---|---|---|
+| PreWash | 5 (S) to 45 C [2] | 120 s (S) | 60 s (S) | Off | On |
+| Wash | 50 to 60 C (S) | 300 s (S) | 600 s (S) | Setpoint 55 C (S) | On |
+| Rinse | 5 to 60 C (S) | 60 s (S) | 300 s (S) | Off | On |
+| ThermalDisinfection | 90 to 95 C [2] | 300 s (S), A0 >= 3000 [1] | 900 s (S) | Setpoint 92 C (S) | On |
+| Drying | no minimum, max 95 C (S) | 120 s (S) | not used | Off | Off |
+
+- Heater control is on/off with 1 C hysteresis (S) on the lowest reading: on
+  below setpoint - 1 C, off at or above the setpoint.
+- Range checks are conservative: minTemp is checked with the lowest reading,
+  maxTemp with the highest.
+- With the 92 C setpoint and the 2 C disagreement limit, the highest reading
+  stays below the 95 C maximum in normal operation.
+- Drying relies on flash evaporation of residual moisture from the hot load [2],
+  so the heater stays off.
+
+## Faults
+
+| Priority | Fault code | Detected when | Checked in |
+|---|---|---|---|
+| 1 | EMERGENCY_STOP | E-stop button pressed | DoorLocked to Drying |
+| 2 | DOOR_OPENED | Door sensor reports open | DoorLocked to Drying |
+| 3 | SENSOR_INVALID | A sensor read fails or is outside -10 to 150 C (S) | DoorLocked to Drying |
+| 4 | SENSOR_DISAGREEMENT | Both sensors valid and differ by more than 2 C (S) | DoorLocked to Drying |
+| 5 | TEMP_OUT_OF_RANGE | Highest reading above maxTemp at any time, or lowest reading below minTemp after the range was reached | PreWash to Drying |
+| 6 | LOW_WATER_LEVEL | Water level sensor reports low | PreWash to ThermalDisinfection |
+| 7 | HEATER_TIMEOUT | Range not reached within the max time to reach | PreWash to ThermalDisinfection |
+| 8 | A0_NOT_REACHED | ThermalDisinfection hold time done with A0 below target | ThermalDisinfection |
+
+In SafeState the heater and pump are off, the result is FAIL and the door stays
+locked until the chamber is cool.
+
+## DR-003: State machine with enum class and switch
+
+**Decision:** The cycle is an `enum class` of states and a `switch` in
+`update()`. `update()` runs every 100 ms in a fixed order: read inputs, check
+faults, run phase logic, write outputs.
+
+**Why:** It is easy to read, has no dynamic allocation and every transition is in
+one place. The fixed order means outputs are always written from a fault check
+done in the same update.
+
+**Alternatives:** State pattern with one class per state (more files and
+indirection for eight states), a transition table (harder to read when
+conditions differ per state).
+
+## DR-004: One entry point to the safe state
+
+**Decision:** Every fault goes through one `enterSafeState(FaultCode)` function.
+
+**Why:** Heater off, pump off, FAIL result and door lock are set in one place,
+so no fault path can forget one of them.
+
+## DR-005: Fault priority and first fault kept
+
+**Decision:** If several faults are detected in the same update, the one with
+the highest priority in the fault table is recorded. Once a fault is recorded,
+later faults never overwrite it.
+
+**Why:** The cycle record must show one clear and repeatable cause. The order
+puts operator and door safety first, then sensor trust, because a temperature
+fault is meaningless when the sensors are invalid or disagree.
+
+## DR-006: Start conditions and acknowledge
+
+**Decision:** A start needs a new Start press in Idle and all start conditions
+from the transition table. A refused start stays in Idle and is not a fault. In
+SafeState, a Start/Reset press is remembered as the acknowledge, even while the
+chamber is still hot. A new cycle always needs a new, separate press in Idle.
+
+**Why:** Checking the sensors and the PreWash range before starting avoids a
+cycle that would fault at once, for example with a chamber still at 48 C. A
+separate press stops one button press from both acknowledging a fault and
+starting a new cycle.
+
+## DR-007: Which sensor reading is used
+
+**Decision:**
+- Lowest reading for A0, heater control and minTemp checks.
+- Highest reading for door unlock and maxTemp checks.
+- In SafeState or Complete, if only one sensor is valid, its reading is used for
+  the door. If none is valid, the door stays locked.
+
+**Why:** Each choice takes the safer side. A0 is not overestimated, the door
+does not open on a hot chamber, and a missing reading never unlocks the door.
+
+## DR-008: Door unlock temperature
+
+**Decision:** The door unlocks below 50 C (S), after a FAIL and also after a
+PASS.
+
+**Why:** Hot water and a hot load can burn the operator. 50 C is a simulator
+assumption, not a value from a standard.
+
+## DR-009: Monotonic clock for control
+
+**Decision:** Hold times, timeouts and A0 use a monotonic clock. Wall clock time
+is used only for the cycle record.
+
+**Why:** A wall clock can jump (NTP sync, manual change). A jump must never
+shorten a hold time or add A0.
+
+## DR-010: A0 calculation
+
+**Decision:**
+
+```
+A0 = sum of 10^((T - 80) / z) * dt
+```
+
+- `T` is the lowest valid reading in C, `dt` is the update period in seconds,
+  `z` = 10 C [1].
+- A0 is only counted when `T` is at or above 65 C [1]. Below 65 C the z and D
+  values of thermophilic organisms may change a lot, and below 55 C some
+  organisms can still multiply [1].
+- A0 is counted only in ThermalDisinfection, including the heat-up part above
+  65 C (S).
+- The default target is A0 = 3000. It equals 5 minutes at 90 C and is the
+  higher level used against heat-resistant viruses such as hepatitis B [1].
+  The source notes that this interpretation comes from a commentary by the
+  Robert Koch Institute, and that the standard itself specifies no application
+  for 3000.
+- A0 is defined as the effect of 1 second at 80 C for an organism with
+  z = 10 C [2].
+
+**A0_NOT_REACHED is an independent final check.** With the default config it
+cannot happen: in the 90 to 95 C band, 300 s always gives A0 >= 3000, and a drop
+below 90 C after the range is reached triggers TEMP_OUT_OF_RANGE first. The check
+stays as a guard against a wrong configuration. It will be tested with a shorter
+hold time.
+
+**Sources:** The ISO 15883-1 text was not read directly (it is not freely
+available). Both sources below describe the A0 concept defined there.
+
+1. Röhm-Rodowald E., Jakimiak B., Chojecka A., Wiercińska O., Ziemba B.,
+   Kanclerski K. "Recommendations for thermal disinfection based on the A0
+   concept according to EN ISO 15883". Przegląd Epidemiologiczny, 2013, 67:
+   687-690. National Institute of Public Health, Poland. Formula, 65 C limit and
+   A0 3000 on page 688.
+   https://www.przeglepidemiol.pzh.gov.pl/pdf-180287-100860?filename=Recommendations+for.pdf
+2. NHS England. "Health Technical Memorandum 01-01: Management and
+   decontamination of surgical instruments (medical devices) used in acute
+   care. Part D: Washer-disinfectors", 2016. A0 definition in paragraph 1.16,
+   90 to 95 C band in the table after 1.16, initial stage not above 45 C in
+   paragraph 3.14, flash drying in paragraph 1.18.
+   https://www.england.nhs.uk/wp-content/uploads/2021/05/HTM0101PartD.pdf
