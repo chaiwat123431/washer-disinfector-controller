@@ -26,6 +26,7 @@ else()
     endif()
 endif()
 
+add_subdirectory(hal)
 add_subdirectory(core)
 
 include(CTest)

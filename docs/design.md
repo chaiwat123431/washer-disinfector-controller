@@ -273,3 +273,37 @@ the warning flags apply when compiling core but are not forced on users of it.
 
 **Alternatives:** Compiling the core sources into each executable (duplicated
 build setup), a header-only core (longer compile times as the controller grows).
+
+## DR-013: HAL interfaces
+
+**Decision:** `hal/` is a header-only CMake library of abstract classes in the
+`wdc` namespace:
+
+| Interface | Methods | Notes |
+|---|---|---|
+| ITemperatureSensor | `double readCelsius()` | NaN means no reading. SensorValidator decides validity. |
+| IWaterLevelSensor | `bool isLevelOk()` | A broken sensor that reads false leads to a fault, not to running dry. |
+| IDoorSensor | `bool isClosed()` | |
+| IDoorLock | `lock()`, `unlock()` | No lock feedback (S), see the transition table. |
+| IHeater | `setOn(bool)` | |
+| IPump | `setOn(bool)` | |
+| IButton | `bool isPressed()` | Used for both Start/Reset and emergency stop. Press edges are detected by the controller. |
+| IClock | `std::uint64_t monotonicMs()`, `std::int64_t epochSeconds()` | Monotonic time for control. Epoch seconds for the cycle record only, 0 when unknown. |
+
+**Why:**
+- The controller depends only on these interfaces. The simulator, the ESP32
+  firmware and the tests each provide their own implementation.
+- Methods are not `const` because reading real hardware can change driver
+  state.
+- `epochSeconds()` is signed to match the usual `time_t` convention.
+- A real emergency stop is a latching, normally closed circuit. Here it is
+  simplified to a button (S).
+
+**Tests:** Hand-written fakes in `tests/fakes/FakeHal.h` expose public fields
+that tests set and read directly. No mocking framework is used, because state
+based fakes keep the tests short and readable.
+
+**Alternatives:** gMock (more power than needed, tests check calls instead of
+behaviour), templates instead of virtual functions (no runtime cost, but harder
+to read and slower to compile; one virtual call per input every 100 ms is
+negligible).

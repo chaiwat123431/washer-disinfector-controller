@@ -46,7 +46,7 @@ and documented in `docs/cycle-record.md`.
   allocation in the control loop. CycleController, A0Calculator,
   SensorValidator, PhaseConfig, CycleRecord, FaultCode.
 - `hal/`: ITemperatureSensor, IWaterLevelSensor, IDoorSensor, IDoorLock,
-  IHeater, IPump, IClock.
+  IHeater, IPump, IClock, IButton (used for Start/Reset and emergency stop).
 - `sim/`: PC implementation, simple thermal model and CLI, for example
   `./simulator --fault heater_timeout --speed 60`.
 - `firmware/`: ESP32 (Arduino) for Wokwi with LCD, LEDs, door button, emergency
