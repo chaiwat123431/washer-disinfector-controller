@@ -12,9 +12,9 @@ set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
 add_executable(unit_tests
-    smoke_test.cpp
+    A0CalculatorTest.cpp
 )
-target_link_libraries(unit_tests PRIVATE GTest::gtest_main project_warnings)
+target_link_libraries(unit_tests PRIVATE core GTest::gtest_main project_warnings)
 
 include(GoogleTest)
 gtest_discover_tests(unit_tests)
