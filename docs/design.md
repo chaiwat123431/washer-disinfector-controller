@@ -307,3 +307,31 @@ based fakes keep the tests short and readable.
 behaviour), templates instead of virtual functions (no runtime cost, but harder
 to read and slower to compile; one virtual call per input every 100 ms is
 negligible).
+
+## DR-014: SensorValidator
+
+**Decision:** `SensorValidator` takes the two temperature readings and returns
+a `SensorReadings` struct: status, number of valid readings, and the lowest and
+highest valid reading (NaN when none is valid). Its limits come from
+`SensorConfig`.
+
+| Setting | Default |
+|---|---|
+| Plausible range | -10 to 150 C (S), limits included |
+| Maximum difference | 2 C (S), a difference exactly at the limit is OK |
+
+| Status | When |
+|---|---|
+| Ok | Both readings valid and the difference is within the limit |
+| Invalid | At least one reading is NaN, infinite or outside the plausible range |
+| Disagreement | Both readings valid but the difference is above the limit |
+
+**Why:** One small, pure function decides what a reading means, so the
+controller only works with the result. Lowest and highest are still filled in
+when the status is Invalid or Disagreement, because the door rule in SafeState
+and Complete needs any valid reading (DR-007). The validator only classifies
+readings. The controller decides which status becomes which fault.
+
+**Alternatives:** Validating inside the HAL (each platform would repeat the
+logic), returning only a status (the controller would have to repeat the
+min/max logic).
