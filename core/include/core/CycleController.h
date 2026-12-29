@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/A0Calculator.h"
+#include "core/FaultCode.h"
 #include "core/PhaseConfig.h"
 #include "core/SensorValidator.h"
 #include "hal/IButton.h"
@@ -25,6 +26,7 @@ enum class State {
     ThermalDisinfection,
     Drying,
     Complete,
+    SafeState,
 };
 
 struct CycleHal {
@@ -50,18 +52,22 @@ public:
     double lowestTemperatureC() const;
     double highestTemperatureC() const;
     double a0() const;
+    FaultCode faultCode() const;
 
 private:
     void readInputs();
     void runPhaseLogic();
     void writeOutputs();
 
+    FaultCode detectFault() const;
+    void enterSafeState(FaultCode code);
     void enterState(State next);
     void updateRangeReached(const PhaseConfig& phase);
     bool holdTimeElapsed(const PhaseConfig& phase) const;
     void accumulateA0();
     bool startAllowed() const;
     bool chamberCoolEnoughToUnlock() const;
+    bool doorMayUnlock() const;
     bool heaterDemand(const PhaseConfig& phase) const;
     bool isRunning() const;
     const PhaseConfig* phaseConfigFor(State state) const;
@@ -72,6 +78,8 @@ private:
     A0Calculator a0_;
 
     State state_ = State::Idle;
+    FaultCode faultCode_ = FaultCode::None;
+    bool acknowledged_ = false;
 
     SensorReadings readings_;
     bool doorClosed_ = false;

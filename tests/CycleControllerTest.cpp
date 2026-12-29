@@ -33,6 +33,7 @@ double typicalTemperatureC(State state) {
     case State::Idle:
     case State::DoorLocked:
     case State::Complete:
+    case State::SafeState:
         return 20.0;
     }
     return 20.0;
@@ -90,6 +91,19 @@ protected:
         EXPECT_EQ(heater.on, heaterOn);
         EXPECT_EQ(pump.on, pumpOn);
         EXPECT_EQ(doorLock.locked, doorLocked);
+    }
+
+    void expectSafeState(FaultCode code) {
+        EXPECT_EQ(controller->state(), State::SafeState);
+        EXPECT_EQ(controller->faultCode(), code);
+        expectOutputs(false, false, true);
+    }
+
+    void pressAcknowledge() {
+        startButton.pressed = true;
+        step();
+        startButton.pressed = false;
+        step();
     }
 
     FakeTemperatureSensor temperatureA;
@@ -476,6 +490,222 @@ TEST_F(CycleControllerTest, FullCycleFromStartToIdle) {
     EXPECT_EQ(entries, expected);
     EXPECT_GE(controller->a0(), config.a0Target);
     expectOutputs(false, false, false);
+}
+
+// Safe state
+
+class CycleControllerRunningStateTest : public CycleControllerTest,
+                                        public ::testing::WithParamInterface<State> {};
+
+INSTANTIATE_TEST_SUITE_P(RunningStates, CycleControllerRunningStateTest,
+                         ::testing::Values(State::DoorLocked, State::PreWash, State::Wash,
+                                           State::Rinse, State::ThermalDisinfection,
+                                           State::Drying));
+
+TEST_P(CycleControllerRunningStateTest, EmergencyStopEntersSafeState) {
+    advanceTo(GetParam());
+    emergencyStop.pressed = true;
+
+    step();
+
+    expectSafeState(FaultCode::EmergencyStop);
+}
+
+TEST_P(CycleControllerRunningStateTest, DoorOpenedEntersSafeState) {
+    advanceTo(GetParam());
+    door.closed = false;
+
+    step();
+
+    expectSafeState(FaultCode::DoorOpened);
+}
+
+TEST_F(CycleControllerTest, NoFaultInIdle) {
+    emergencyStop.pressed = true;
+    door.closed = false;
+
+    step();
+
+    EXPECT_EQ(controller->state(), State::Idle);
+    EXPECT_EQ(controller->faultCode(), FaultCode::None);
+}
+
+TEST_F(CycleControllerTest, NoFaultInComplete) {
+    advanceTo(State::Complete);
+    emergencyStop.pressed = true;
+    door.closed = false;
+    setTemperature(80.0);
+
+    step();
+
+    EXPECT_EQ(controller->state(), State::Complete);
+    EXPECT_EQ(controller->faultCode(), FaultCode::None);
+}
+
+TEST_F(CycleControllerTest, EmergencyStopHasPriorityOverDoorOpened) {
+    advanceTo(State::Wash);
+    emergencyStop.pressed = true;
+    door.closed = false;
+
+    step();
+
+    expectSafeState(FaultCode::EmergencyStop);
+}
+
+TEST_F(CycleControllerTest, FaultSkipsPhaseLogicInSameUpdate) {
+    advanceTo(State::Wash);
+    setTemperature(55.0);
+    runFor(300'000);
+    ASSERT_EQ(controller->state(), State::Wash);
+
+    // Without the fault, this update would move to Rinse.
+    emergencyStop.pressed = true;
+    step();
+
+    expectSafeState(FaultCode::EmergencyStop);
+}
+
+TEST_F(CycleControllerTest, FirstFaultIsNeverOverwritten) {
+    advanceTo(State::Wash);
+    door.closed = false;
+    step();
+    ASSERT_EQ(controller->faultCode(), FaultCode::DoorOpened);
+
+    emergencyStop.pressed = true;
+    step();
+
+    expectSafeState(FaultCode::DoorOpened);
+}
+
+TEST_F(CycleControllerTest, SafeStateKeepsDoorLockedWhenCoolButNotAcknowledged) {
+    pressStart();
+    door.closed = false;
+    step();
+    door.closed = true;
+
+    runFor(10'000);
+
+    expectSafeState(FaultCode::DoorOpened);
+}
+
+TEST_F(CycleControllerTest, AcknowledgeWhileHotIsRememberedUntilCool) {
+    advanceTo(State::ThermalDisinfection);
+    setTemperature(92.0);
+    emergencyStop.pressed = true;
+    step();
+    emergencyStop.pressed = false;
+
+    pressAcknowledge();
+    EXPECT_EQ(controller->state(), State::SafeState);
+    EXPECT_TRUE(doorLock.locked);
+
+    setTemperature(50.0);
+    step();
+    EXPECT_EQ(controller->state(), State::SafeState);
+    EXPECT_TRUE(doorLock.locked);
+
+    setTemperature(49.9);
+    step();
+    EXPECT_EQ(controller->state(), State::Idle);
+    EXPECT_FALSE(doorLock.locked);
+}
+
+TEST_F(CycleControllerTest, SafeStateWaitsForEmergencyStopRelease) {
+    pressStart();
+    emergencyStop.pressed = true;
+    step();
+
+    pressAcknowledge();
+    EXPECT_EQ(controller->state(), State::SafeState);
+    EXPECT_TRUE(doorLock.locked);
+
+    emergencyStop.pressed = false;
+    step();
+    EXPECT_EQ(controller->state(), State::Idle);
+    EXPECT_FALSE(doorLock.locked);
+}
+
+TEST_F(CycleControllerTest, PressHeldSinceBeforeFaultIsNotAcknowledge) {
+    advanceTo(State::Wash);
+    startButton.pressed = true;
+    step();
+    door.closed = false;
+    step();
+    door.closed = true;
+    setTemperature(20.0);
+    runFor(1'000);
+    EXPECT_EQ(controller->state(), State::SafeState);
+
+    startButton.pressed = false;
+    step();
+    EXPECT_EQ(controller->state(), State::SafeState);
+
+    pressAcknowledge();
+    EXPECT_EQ(controller->state(), State::Idle);
+}
+
+TEST_F(CycleControllerTest, PressInTheFaultUpdateIsNotAcknowledge) {
+    advanceTo(State::Wash);
+    door.closed = false;
+    startButton.pressed = true;
+    step();
+    startButton.pressed = false;
+    door.closed = true;
+    setTemperature(20.0);
+
+    runFor(1'000);
+
+    EXPECT_EQ(controller->state(), State::SafeState);
+}
+
+TEST_F(CycleControllerTest, AcknowledgeNeverStartsACycle) {
+    pressStart();
+    door.closed = false;
+    step();
+    door.closed = true;
+
+    startButton.pressed = true;
+    step();
+    EXPECT_EQ(controller->state(), State::Idle);
+    step();
+    EXPECT_EQ(controller->state(), State::Idle);
+
+    startButton.pressed = false;
+    step();
+    pressStart();
+    EXPECT_EQ(controller->state(), State::DoorLocked);
+}
+
+TEST_F(CycleControllerTest, NewCycleCompletesAfterAFault) {
+    advanceTo(State::Rinse);
+    emergencyStop.pressed = true;
+    step();
+    emergencyStop.pressed = false;
+    setTemperature(20.0);
+    pressAcknowledge();
+    ASSERT_EQ(controller->state(), State::Idle);
+
+    advanceTo(State::Complete);
+
+    EXPECT_EQ(controller->faultCode(), FaultCode::None);
+    EXPECT_GE(controller->a0(), config.a0Target);
+}
+
+TEST_F(CycleControllerTest, SecondFaultNeedsItsOwnAcknowledge) {
+    pressStart();
+    door.closed = false;
+    step();
+    door.closed = true;
+    pressAcknowledge();
+    ASSERT_EQ(controller->state(), State::Idle);
+
+    pressStart();
+    door.closed = false;
+    step();
+    door.closed = true;
+    runFor(1'000);
+
+    expectSafeState(FaultCode::DoorOpened);
 }
 
 }  // namespace
