@@ -23,3 +23,27 @@ target_link_libraries(unit_tests PRIVATE core hal GTest::gtest_main project_warn
 
 include(GoogleTest)
 gtest_discover_tests(unit_tests)
+
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+    foreach(case
+        normal
+        bad-arguments
+        emergency_stop
+        door_opened
+        control_loop_stall
+        sensor_invalid
+        sensor_disagreement
+        temp_out_of_range
+        low_water_level
+        heater_timeout
+        a0_not_reached
+    )
+        add_test(NAME simulator.${case}
+            COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/check_simulator.py
+                    $<TARGET_FILE:simulator> ${case}
+        )
+    endforeach()
+else()
+    message(WARNING "Python 3 not found, simulator tests are skipped")
+endif()

@@ -493,3 +493,52 @@ clock jumps.
 one flat object), building a `std::string` (dynamic allocation), printing
 directly from the controller (the core would depend on an output stream).
 
+## DR-020: PC simulator
+
+**Decision:** `sim/` builds the `simulator` executable:
+`simulator [--fault <name>] [--speed <factor|max>] [--help]`.
+
+- **HAL:** simple PC classes in `SimHal.h`. The clock starts at the real wall
+  clock time, so the record has real start and end times.
+- **Thermal model (S):** water starts at 20 C, the heater adds 0.5 C/s, and
+  natural cooling is 0.002 per second times the difference to 20 C ambient. It
+  only needs to drive the controller through realistic phases, not to match a
+  real machine.
+- **Time:** simulated time always advances in fixed 100 ms steps: physics first,
+  with the heater state of the previous update, then one controller update.
+  `--speed` only decides how long to sleep between steps (simulated seconds per
+  real second, default 1). `max` does not sleep. The result does not depend on
+  the speed.
+- **Operator:** presses Start after 1 s. After a FAIL, the operator clears what
+  can be cleared 5 s later (releases the e-stop, closes the door, restores
+  water, stops the hot water inlet), presses Reset after 10 s, and the run ends
+  when the door unlocks. A broken sensor or heater stays broken.
+- **Output:** logs go to stderr, only the JSON cycle record goes to stdout, on
+  one line. Exit code 0 for PASS, 1 for FAIL (also if the run does not finish
+  within 6 simulated hours), 2 for wrong arguments.
+
+**Fault injection (S):** fault names on the command line are the design.md
+names in lower case.
+
+| Fault | Injection |
+|---|---|
+| emergency_stop | E-stop pressed 30 s into Wash |
+| door_opened | Door opened 20 s into Rinse |
+| control_loop_stall | One 2 s step without an update, 60 s into ThermalDisinfection |
+| sensor_invalid | Sensor A gives no reading, 60 s into Wash |
+| sensor_disagreement | Sensor B reads 3 C too high, 30 s into ThermalDisinfection |
+| temp_out_of_range | Hot water inlet heats the chamber by 1.5 C/s, 10 s into Rinse |
+| low_water_level | Water level low 45 s into Wash |
+| heater_timeout | Heater element broken from the start of PreWash; Wash cannot reach 50 C |
+| a0_not_reached | No injection: the ThermalDisinfection hold time is shortened to 10 s |
+
+**Tests:** CTest runs `tests/check_simulator.py` for the normal cycle and for
+every fault. It checks the exit code, that stdout is exactly one line of valid
+JSON, the result and fault code, and that the log shows the door unlocking. A
+separate case checks that wrong arguments give exit code 2 and no stdout. These
+tests need Python 3 and are skipped with a warning if it is not found.
+
+**Why:** Fixed steps make every run reproducible, which is what lets CTest
+check each fault. The simulator is PC-only code, so it may use `std::string`
+and the C++ standard library freely; the no-allocation rule applies to `core/`.
+
