@@ -21,8 +21,8 @@ are linked only to our own targets, so third-party code such as GoogleTest is
 built with its own settings.
 
 **Alternatives:** Plain Makefiles (less portable), PlatformIO only (does not
-suit the PC simulator and tests), `-Werror` (left out for now because a new
-compiler version could break the build; it can be enabled in CI later).
+suit the PC simulator and tests), `-Werror` everywhere (a new local compiler
+version could break the build; it is enabled in CI only, see DR-011).
 
 ## DR-002: GoogleTest via FetchContent
 
@@ -240,3 +240,19 @@ available). Both sources below describe the A0 concept defined there.
    90 to 95 C band in the table after 1.16, initial stage not above 45 C in
    paragraph 3.14, flash drying in paragraph 1.18.
    https://www.england.nhs.uk/wp-content/uploads/2021/05/HTM0101PartD.pdf
+
+## DR-011: Continuous integration with GitHub Actions
+
+**Decision:** One Ubuntu job runs on every pull request and on pushes to main:
+configure, build, then `ctest --output-on-failure`. CI configures with
+`-DWDC_WARNINGS_AS_ERRORS=ON`, which adds `-Werror` (`/WX` on MSVC) to the
+`project_warnings` target only. The workflow token has read-only permissions.
+
+**Why:** Every change is built and tested on a clean machine before merge.
+Warnings as errors in CI keep the code warning free without blocking local
+work. Because the flag sits on `project_warnings`, GoogleTest is not affected.
+Read-only permissions limit what a compromised step could do.
+
+**Alternatives:** `CMAKE_COMPILE_WARNING_AS_ERROR` (applies to every target,
+including GoogleTest), a build matrix with several compilers and operating
+systems (more CI time than this project needs now).
