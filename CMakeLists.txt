@@ -26,6 +26,8 @@ else()
     endif()
 endif()
 
+add_subdirectory(core)
+
 include(CTest)
 
 if(BUILD_TESTING)

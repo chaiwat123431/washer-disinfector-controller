@@ -218,6 +218,9 @@ A0 = sum of 10^((T - 80) / z) * dt
   for 3000.
 - A0 is defined as the effect of 1 second at 80 C for an organism with
   z = 10 C [2].
+- `A0Calculator` takes the minimum temperature in its constructor and ignores
+  samples below it, non-finite values (NaN means no reading) and zero or
+  negative elapsed time. The caller picks the reading and the phase.
 
 **A0_NOT_REACHED is an independent final check.** With the default config it
 cannot happen: in the 90 to 95 C band, 300 s always gives A0 >= 3000, and a drop
@@ -256,3 +259,17 @@ Read-only permissions limit what a compromised step could do.
 **Alternatives:** `CMAKE_COMPILE_WARNING_AS_ERROR` (applies to every target,
 including GoogleTest), a build matrix with several compilers and operating
 systems (more CI time than this project needs now).
+
+## DR-012: core as a static library
+
+**Decision:** `core/` is a CMake static library with public headers in
+`core/include/core/` and sources in `core/src/`. Code includes headers as
+`"core/A0Calculator.h"`. All code lives in the `wdc` namespace.
+
+**Why:** The simulator and the tests link the same compiled code. The firmware
+build compiles the same sources with the Arduino toolchain. The `core/` prefix in includes shows where a header comes from and avoids
+name clashes with `hal/`. The library links `project_warnings` privately, so
+the warning flags apply when compiling core but are not forced on users of it.
+
+**Alternatives:** Compiling the core sources into each executable (duplicated
+build setup), a header-only core (longer compile times as the controller grows).
