@@ -465,3 +465,31 @@ again. During the stall itself the software cannot switch the heater off. A
 real machine needs a hardware watchdog that cuts the outputs when the software
 stops, and an independent thermal cutout that removes heater power on
 overtemperature without any software. This simulator has neither.
+
+## DR-019: Cycle record
+
+**Decision:**
+- `CycleRecord` is fixed-size data: fixed `char` arrays for text and a
+  `std::array` of phase times. It is filled while the cycle runs and copied to
+  `lastRecord()` once, when Complete or SafeState is entered. `recordCount()`
+  tells a caller that a new record is ready.
+- The record has `schemaVersion` 1. Phase times are milliseconds since cycle
+  start from the monotonic clock. Start and end wall time are kept only for
+  the record and are `null` when the clock is unknown.
+- `cycleId` is the machine id, the start epoch and a counter. The counter
+  restarts after a reboot, so ids are only unique when the wall clock is known.
+- `writeCycleRecordJson()` writes into a buffer given by the caller. If the
+  buffer is too small it returns an error and leaves an empty string, so a
+  truncated record can never be used by mistake. Strings are escaped, and
+  non-finite numbers become `null`.
+- The format is documented in `docs/cycle-record.md`.
+
+**Why:** No dynamic allocation, so the same code runs on the ESP32. Writing the
+record at the moment the result is decided means later events (cooling, the
+acknowledge) cannot change it. Monotonic phase times stay correct when the wall
+clock jumps.
+
+**Alternatives:** A JSON library such as ArduinoJson (an extra dependency for
+one flat object), building a `std::string` (dynamic allocation), printing
+directly from the controller (the core would depend on an output stream).
+

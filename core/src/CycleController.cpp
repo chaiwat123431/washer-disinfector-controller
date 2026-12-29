@@ -2,7 +2,38 @@
 
 #include "core/HeaterControl.h"
 
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
 namespace wdc {
+
+namespace {
+
+// Index into CycleRecord::phases, -1 for states that are not recorded.
+int recordPhaseIndex(State state) {
+    switch (state) {
+    case State::DoorLocked:
+        return 0;
+    case State::PreWash:
+        return 1;
+    case State::Wash:
+        return 2;
+    case State::Rinse:
+        return 3;
+    case State::ThermalDisinfection:
+        return 4;
+    case State::Drying:
+        return 5;
+    case State::Idle:
+    case State::Complete:
+    case State::SafeState:
+        return -1;
+    }
+    return -1;
+}
+
+}  // namespace
 
 CycleController::CycleController(const CycleConfig& config, const CycleHal& hal)
     : config_(config),
@@ -41,6 +72,14 @@ FaultCode CycleController::faultCode() const {
     return faultCode_;
 }
 
+const CycleRecord& CycleController::lastRecord() const {
+    return lastRecord_;
+}
+
+std::uint32_t CycleController::recordCount() const {
+    return recordCount_;
+}
+
 void CycleController::readInputs() {
     nowMs_ = hal_.clock.monotonicMs();
     elapsedMs_ = hasUpdated_ ? nowMs_ - lastUpdateMs_ : 0;
@@ -63,6 +102,9 @@ void CycleController::readInputs() {
     }
     if (state_ == State::ThermalDisinfection) {
         accumulateA0();
+    }
+    if (isRunning()) {
+        trackTemperatures();
     }
 }
 
@@ -186,6 +228,7 @@ void CycleController::enterSafeState(FaultCode code) {
 }
 
 void CycleController::enterState(State next) {
+    const State previous = state_;
     state_ = next;
     stateEnteredMs_ = nowMs_;
     rangeReached_ = false;
@@ -193,7 +236,67 @@ void CycleController::enterState(State next) {
     if (next == State::DoorLocked) {
         a0_.reset();
         faultCode_ = FaultCode::None;
+        beginRecord();
     }
+    updateRecordPhases(previous, next);
+    if (next == State::Complete) {
+        finishRecord(CycleResult::Pass);
+    } else if (next == State::SafeState) {
+        finishRecord(CycleResult::Fail);
+    }
+}
+
+void CycleController::beginRecord() {
+    ++cycleCounter_;
+    cycleStartMs_ = nowMs_;
+    currentRecord_ = CycleRecord{};
+    std::memcpy(currentRecord_.machineId, config_.machineId, kRecordTextCapacity);
+    std::memcpy(currentRecord_.programName, config_.programName, kRecordTextCapacity);
+    currentRecord_.machineId[kRecordTextCapacity - 1] = '\0';
+    currentRecord_.programName[kRecordTextCapacity - 1] = '\0';
+    currentRecord_.startEpochS = hal_.clock.epochSeconds();
+    std::snprintf(currentRecord_.cycleId, kCycleIdCapacity, "%s-%lld-%u",
+                  currentRecord_.machineId,
+                  static_cast<long long>(currentRecord_.startEpochS),
+                  static_cast<unsigned>(cycleCounter_));
+}
+
+void CycleController::updateRecordPhases(State previous, State next) {
+    const std::uint64_t sinceStartMs = nowMs_ - cycleStartMs_;
+    const int previousIndex = recordPhaseIndex(previous);
+    if (previousIndex >= 0) {
+        currentRecord_.phases[static_cast<std::size_t>(previousIndex)].endMs = sinceStartMs;
+    }
+    const int nextIndex = recordPhaseIndex(next);
+    if (nextIndex >= 0) {
+        PhaseTimes& phase = currentRecord_.phases[static_cast<std::size_t>(nextIndex)];
+        phase.entered = true;
+        phase.startMs = sinceStartMs;
+    }
+}
+
+void CycleController::trackTemperatures() {
+    if (readings_.validCount == 0) {
+        return;
+    }
+    double& minC = currentRecord_.minTemperatureC;
+    double& maxC = currentRecord_.maxTemperatureC;
+    if (std::isnan(minC) || readings_.lowestC < minC) {
+        minC = readings_.lowestC;
+    }
+    if (std::isnan(maxC) || readings_.highestC > maxC) {
+        maxC = readings_.highestC;
+    }
+}
+
+void CycleController::finishRecord(CycleResult result) {
+    currentRecord_.endEpochS = hal_.clock.epochSeconds();
+    currentRecord_.durationMs = nowMs_ - cycleStartMs_;
+    currentRecord_.a0 = a0_.value();
+    currentRecord_.result = result;
+    currentRecord_.faultCode = faultCode_;
+    lastRecord_ = currentRecord_;
+    ++recordCount_;
 }
 
 void CycleController::updateRangeReached(const PhaseConfig& phase) {

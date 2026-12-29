@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/CycleRecord.h"
 #include "core/SensorValidator.h"
 
 #include <cstdint>
@@ -35,6 +36,9 @@ struct CycleConfig {
     std::uint64_t maxA0SampleGapMs = 1'000;
     double doorUnlockBelowC = 50.0;
     SensorConfig sensors;
+
+    char machineId[kRecordTextCapacity] = "WD-SIM-01";
+    char programName[kRecordTextCapacity] = "Standard";
 };
 
 }  // namespace wdc

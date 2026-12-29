@@ -16,4 +16,7 @@ enum class FaultCode {
     A0NotReached,
 };
 
+// Name used in docs/design.md and in the cycle record, nullptr for None.
+const char* faultCodeName(FaultCode code);
+
 }  // namespace wdc
