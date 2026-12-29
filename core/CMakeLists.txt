@@ -1,6 +1,7 @@
 add_library(core
     src/A0Calculator.cpp
     src/CycleController.cpp
+    src/HeaterControl.cpp
     src/SensorValidator.cpp
 )
 target_include_directories(core PUBLIC include)

@@ -107,6 +107,10 @@ the heater is controlled.
 
 - Heater control is on/off with 1 C hysteresis (S) on the lowest reading: on
   below setpoint - 1 C, off at or above the setpoint.
+- The heater is always off unless the sensor status is Ok. With a NaN reading
+  both hysteresis comparisons are false, so without this rule the previous ON
+  state would be kept. SENSOR_INVALID also covers this case, but the heater
+  rule does not rely on it.
 - Range checks are conservative: minTemp is checked with the lowest reading,
   maxTemp with the highest.
 - With the 92 C setpoint and the 2 C disagreement limit, the highest reading
@@ -122,9 +126,9 @@ the heater is controlled.
 | 2 | DOOR_OPENED | Door sensor reports open | DoorLocked to Drying |
 | 3 | SENSOR_INVALID | A sensor read fails or is outside -10 to 150 C (S) | DoorLocked to Drying |
 | 4 | SENSOR_DISAGREEMENT | Both sensors valid and differ by more than 2 C (S) | DoorLocked to Drying |
-| 5 | TEMP_OUT_OF_RANGE | Highest reading above maxTemp at any time, or lowest reading below minTemp after the range was reached | PreWash to Drying |
+| 5 | TEMP_OUT_OF_RANGE | Highest reading above maxTemp at any time, or lowest reading below minTemp after the range was reached. A reading exactly at a limit is in range. | PreWash to Drying |
 | 6 | LOW_WATER_LEVEL | Water level sensor reports low | PreWash to ThermalDisinfection |
-| 7 | HEATER_TIMEOUT | Range not reached within the max time to reach | PreWash to ThermalDisinfection |
+| 7 | HEATER_TIMEOUT | Range not reached and more than the max time to reach has passed since phase entry | PreWash to ThermalDisinfection |
 | 8 | A0_NOT_REACHED | ThermalDisinfection hold time done with A0 below target | ThermalDisinfection |
 
 In SafeState the heater and pump are off, the result is FAIL and the door stays
@@ -241,11 +245,16 @@ A0 = sum of 10^((T - 80) / z) * dt
   control loop would credit a whole gap with the temperature measured at its
   end. An interval of exactly 1 s still counts.
 
-**A0_NOT_REACHED is an independent final check.** With the default config it
-cannot happen: in the 90 to 95 C band, 300 s always gives A0 >= 3000, and a drop
-below 90 C after the range is reached triggers TEMP_OUT_OF_RANGE first. The check
-stays as a guard against a wrong configuration. It will be tested with a shorter
-hold time.
+**A0_NOT_REACHED is an independent final check.** With the default config and
+a control loop that runs every 100 ms, it cannot happen: in the 90 to 95 C
+band, 300 s always gives A0 >= 3000, and a drop below 90 C after the range is
+reached triggers TEMP_OUT_OF_RANGE first. It can still happen in two ways:
+- a wrong configuration, for example a hold time that is too short;
+- a control loop stall: the hold time is measured with the monotonic clock and
+  keeps running, but an interval of more than 1 s adds no A0. A long stall can
+  complete the hold time without enough A0.
+
+Both cases are tested.
 
 **Sources:** The ISO 15883-1 text was not read directly (it is not freely
 available). Both sources below describe the A0 concept defined there.
@@ -357,10 +366,8 @@ min/max logic).
 
 ## DR-015: CycleController and PhaseConfig
 
-**Implementation status: only EMERGENCY_STOP and DOOR_OPENED are detected
-(DR-016).** The other faults are not implemented yet. Until then, for example,
-ThermalDisinfection waits while A0 is below the target instead of raising
-A0_NOT_REACHED.
+**Implementation status:** all faults in the fault table are detected
+(DR-016, DR-017).
 
 **Decision:**
 - `CycleConfig` holds one `PhaseConfig` per phase with every value from the
@@ -390,8 +397,10 @@ type), setting outputs inside each transition (easy to forget one).
 
 **Decision:**
 - `FaultCode` is an `enum class`, listed in priority order after `None`.
-- `update()` runs `detectFault()` after reading inputs. It checks only in
-  DoorLocked to Drying and returns the highest priority fault. If there is one,
+- `update()` runs `detectFault()` after reading inputs. The input stage also
+  updates the "range reached" flag and A0, so the fault checks see this
+  update's values. `detectFault()` checks only in DoorLocked to Drying and
+  returns the highest priority fault. If there is one,
   `enterSafeState(code)` is called and the phase logic is skipped in that
   update, so `writeOutputs()` sets safe outputs in the same update.
 - `enterSafeState()` is the only way into SafeState. It stores the code only if
@@ -405,3 +414,36 @@ type), setting outputs inside each transition (easy to forget one).
 transition in the same update, for example from Wash to Rinse. One entry
 function keeps the first fault code and the safe outputs consistent for every
 fault.
+
+## DR-017: Fault detection
+
+**Decision:**
+- `detectFault()` checks the faults one after another in the order of the
+  fault table and returns the first one found.
+- Where a fault applies comes from the phase config, not from a list of states:
+  LOW_WATER_LEVEL in phases with the pump on (the pump would run dry),
+  HEATER_TIMEOUT in phases with a max time to reach above 0.
+- The heater decision is a separate pure function, `heaterDemand()` in
+  `HeaterControl.h`, so the "off unless Ok" rule can be tested directly. In the
+  controller, SENSOR_INVALID always enters SafeState first, so the rule cannot
+  be observed through the controller alone.
+
+**Pairs that cannot happen together:** two neighbours in the priority list can
+never occur in the same update, so their order is not tested:
+- SENSOR_INVALID and SENSOR_DISAGREEMENT: disagreement needs both readings
+  valid.
+- HEATER_TIMEOUT and A0_NOT_REACHED: the timeout needs the range not reached,
+  A0_NOT_REACHED needs the hold time done, which needs the range reached.
+
+**Faults that cannot be reached in practice with the default config:**
+- HEATER_TIMEOUT in PreWash: a start needs the temperature inside the PreWash
+  range, so the range is reached at the first PreWash update unless the
+  temperature leaves the range within about 200 ms. Above the range,
+  TEMP_OUT_OF_RANGE comes first.
+- HEATER_TIMEOUT in Rinse: Wash ends between 50 and 60 C, inside the Rinse
+  range of 5 to 60 C, so the same argument applies.
+- A0_NOT_REACHED: only through a wrong configuration or a control loop stall
+  (DR-010).
+
+These checks stay, because they protect against a changed configuration and
+against sensor values that jump.

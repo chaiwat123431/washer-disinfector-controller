@@ -15,6 +15,7 @@ add_executable(unit_tests
     A0CalculatorTest.cpp
     CycleControllerTest.cpp
     FakeHalTest.cpp
+    HeaterControlTest.cpp
     SensorValidatorTest.cpp
 )
 target_link_libraries(unit_tests PRIVATE core hal GTest::gtest_main project_warnings)

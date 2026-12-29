@@ -1,5 +1,7 @@
 #include "core/CycleController.h"
 
+#include "core/HeaterControl.h"
+
 namespace wdc {
 
 CycleController::CycleController(const CycleConfig& config, const CycleHal& hal)
@@ -48,18 +50,23 @@ void CycleController::readInputs() {
     readings_ = validator_.validate(hal_.temperatureA.readCelsius(),
                                     hal_.temperatureB.readCelsius());
     doorClosed_ = hal_.door.isClosed();
+    waterLevelOk_ = hal_.waterLevel.isLevelOk();
     emergencyStopPressed_ = hal_.emergencyStop.isPressed();
 
     const bool startPressedNow = hal_.startButton.isPressed();
     startPressed_ = startPressedNow && !startWasPressed_;
     startWasPressed_ = startPressedNow;
-}
 
-void CycleController::runPhaseLogic() {
+    // Part of the input stage so that the fault checks see this update's values.
     if (const PhaseConfig* phase = phaseConfigFor(state_)) {
         updateRangeReached(*phase);
     }
+    if (state_ == State::ThermalDisinfection) {
+        accumulateA0();
+    }
+}
 
+void CycleController::runPhaseLogic() {
     switch (state_) {
     case State::Idle:
         if (startAllowed()) {
@@ -86,7 +93,6 @@ void CycleController::runPhaseLogic() {
         }
         break;
     case State::ThermalDisinfection:
-        accumulateA0();
         if (holdTimeElapsed(config_.thermalDisinfection) && a0_.value() >= config_.a0Target) {
             enterState(State::Drying);
         }
@@ -114,7 +120,9 @@ void CycleController::runPhaseLogic() {
 
 void CycleController::writeOutputs() {
     const PhaseConfig* phase = phaseConfigFor(state_);
-    heaterOn_ = phase != nullptr && phase->heaterControlled && heaterDemand(*phase);
+    heaterOn_ = phase != nullptr && phase->heaterControlled &&
+                heaterDemand(readings_, phase->heaterSetpointC, config_.heaterHysteresisC,
+                             heaterOn_);
     const bool pumpOn = phase != nullptr && phase->pumpOn;
     const bool doorLocked = !doorMayUnlock();
 
@@ -138,6 +146,31 @@ FaultCode CycleController::detectFault() const {
     if (!doorClosed_) {
         return FaultCode::DoorOpened;
     }
+    if (readings_.status == SensorStatus::Invalid) {
+        return FaultCode::SensorInvalid;
+    }
+    if (readings_.status == SensorStatus::Disagreement) {
+        return FaultCode::SensorDisagreement;
+    }
+
+    const PhaseConfig* phase = phaseConfigFor(state_);
+    if (phase == nullptr) {
+        return FaultCode::None;
+    }
+    if (temperatureOutOfRange(*phase)) {
+        return FaultCode::TempOutOfRange;
+    }
+    // The pump would run dry.
+    if (phase->pumpOn && !waterLevelOk_) {
+        return FaultCode::LowWaterLevel;
+    }
+    if (heaterTimedOut(*phase)) {
+        return FaultCode::HeaterTimeout;
+    }
+    if (state_ == State::ThermalDisinfection && holdTimeElapsed(*phase) &&
+        a0_.value() < config_.a0Target) {
+        return FaultCode::A0NotReached;
+    }
     return FaultCode::None;
 }
 
@@ -151,6 +184,7 @@ void CycleController::enterSafeState(FaultCode code) {
 
 void CycleController::enterState(State next) {
     state_ = next;
+    stateEnteredMs_ = nowMs_;
     rangeReached_ = false;
     heaterOn_ = false;
     if (next == State::DoorLocked) {
@@ -181,6 +215,16 @@ void CycleController::accumulateA0() {
     a0_.addSample(readings_.lowestC, static_cast<double>(elapsedMs_) / 1000.0);
 }
 
+bool CycleController::temperatureOutOfRange(const PhaseConfig& phase) const {
+    return readings_.highestC > phase.maxTempC ||
+           (rangeReached_ && readings_.lowestC < phase.minTempC);
+}
+
+bool CycleController::heaterTimedOut(const PhaseConfig& phase) const {
+    return phase.maxTimeToReachMs > 0 && !rangeReached_ &&
+           nowMs_ - stateEnteredMs_ > phase.maxTimeToReachMs;
+}
+
 bool CycleController::startAllowed() const {
     const PhaseConfig& preWash = config_.preWash;
     return startPressed_ && doorClosed_ && !emergencyStopPressed_ &&
@@ -197,19 +241,6 @@ bool CycleController::doorMayUnlock() const {
     // SafeState keeps the door locked until the fault is acknowledged.
     const bool stateAllowsUnlock = state_ == State::Idle || state_ == State::Complete;
     return stateAllowsUnlock && chamberCoolEnoughToUnlock();
-}
-
-bool CycleController::heaterDemand(const PhaseConfig& phase) const {
-    if (readings_.validCount == 0) {
-        return false;
-    }
-    if (readings_.lowestC < phase.heaterSetpointC - config_.heaterHysteresisC) {
-        return true;
-    }
-    if (readings_.lowestC >= phase.heaterSetpointC) {
-        return false;
-    }
-    return heaterOn_;
 }
 
 bool CycleController::isRunning() const {
