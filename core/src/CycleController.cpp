@@ -146,6 +146,9 @@ FaultCode CycleController::detectFault() const {
     if (!doorClosed_) {
         return FaultCode::DoorOpened;
     }
+    if (elapsedMs_ > config_.maxUpdateIntervalMs) {
+        return FaultCode::ControlLoopStall;
+    }
     if (readings_.status == SensorStatus::Invalid) {
         return FaultCode::SensorInvalid;
     }

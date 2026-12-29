@@ -7,6 +7,7 @@ enum class FaultCode {
     None,
     EmergencyStop,
     DoorOpened,
+    ControlLoopStall,
     SensorInvalid,
     SensorDisagreement,
     TempOutOfRange,

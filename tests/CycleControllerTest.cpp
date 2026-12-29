@@ -428,17 +428,16 @@ TEST_F(CycleControllerTest, IdleKeepsDoorLockedWithoutValidReading) {
 
 // A0
 
-TEST_F(CycleControllerTest, IntervalLongerThanOneSecondAddsNoA0) {
+TEST_F(CycleControllerTest, StallAddsNoA0) {
     advanceTo(State::ThermalDisinfection);
     setTemperature(90.0);
     step();
     const double a0Before = controller->a0();
 
     step(1'001);
-    EXPECT_DOUBLE_EQ(controller->a0(), a0Before);
 
-    step(100);
-    EXPECT_NEAR(controller->a0(), a0Before + 1.0, 1e-9);
+    expectSafeState(FaultCode::ControlLoopStall);
+    EXPECT_DOUBLE_EQ(controller->a0(), a0Before);
 }
 
 TEST_F(CycleControllerTest, IntervalOfExactlyOneSecondAddsA0) {
@@ -897,27 +896,36 @@ TEST_F(CycleControllerTest, A0NotReachedWithShortHoldTime) {
     EXPECT_LT(controller->a0(), config.a0Target);
 }
 
-TEST_F(CycleControllerTest, A0NotReachedAfterControlLoopStall) {
+TEST_F(CycleControllerTest, StallOverTheEndOfHoldTimeIsStallNotA0NotReached) {
     advanceTo(State::ThermalDisinfection);
     setTemperature(92.0);
     step();
+    const double a0Before = controller->a0();
 
-    // The hold time passes in one interval that adds no A0.
     step(300'000);
 
-    expectSafeState(FaultCode::A0NotReached);
+    expectSafeState(FaultCode::ControlLoopStall);
+    EXPECT_DOUBLE_EQ(controller->a0(), a0Before);
 }
 
 // Neighbouring faults in the priority list
 
-TEST_F(CycleControllerTest, DoorOpenedHasPriorityOverSensorInvalid) {
+TEST_F(CycleControllerTest, DoorOpenedHasPriorityOverControlLoopStall) {
     advanceTo(State::Wash);
     door.closed = false;
-    temperatureA.temperatureC = kNaN;
 
-    step();
+    step(1'001);
 
     expectSafeState(FaultCode::DoorOpened);
+}
+
+TEST_F(CycleControllerTest, ControlLoopStallHasPriorityOverSensorInvalid) {
+    advanceTo(State::Wash);
+    temperatureA.temperatureC = kNaN;
+
+    step(1'001);
+
+    expectSafeState(FaultCode::ControlLoopStall);
 }
 
 TEST_F(CycleControllerTest, SensorDisagreementHasPriorityOverTemperatureOutOfRange) {
@@ -949,6 +957,46 @@ TEST_F(CycleControllerTest, LowWaterHasPriorityOverHeaterTimeout) {
     step();
 
     expectSafeState(FaultCode::LowWaterLevel);
+}
+
+// Control loop stall
+
+TEST_P(CycleControllerRunningStateTest, ControlLoopStallEntersSafeState) {
+    advanceTo(GetParam());
+
+    step(1'001);
+
+    expectSafeState(FaultCode::ControlLoopStall);
+}
+
+TEST_P(CycleControllerRunningStateTest, UpdateIntervalOfExactlyOneSecondIsNoFault) {
+    advanceTo(GetParam());
+
+    step(1'000);
+
+    EXPECT_EQ(controller->faultCode(), FaultCode::None);
+    EXPECT_NE(controller->state(), State::SafeState);
+}
+
+TEST_F(CycleControllerTest, NoStallFaultOutsideARunningCycle) {
+    step(5'000);
+    EXPECT_EQ(controller->state(), State::Idle);
+
+    advanceTo(State::Complete);
+    setTemperature(80.0);
+    step(5'000);
+    EXPECT_EQ(controller->state(), State::Complete);
+    EXPECT_EQ(controller->faultCode(), FaultCode::None);
+}
+
+TEST_F(CycleControllerTest, StallInSafeStateKeepsFirstFault) {
+    advanceTo(State::Wash);
+    door.closed = false;
+    step();
+
+    step(5'000);
+
+    expectSafeState(FaultCode::DoorOpened);
 }
 
 }  // namespace

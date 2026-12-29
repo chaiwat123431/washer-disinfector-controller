@@ -27,13 +27,14 @@ ThermalDisinfection (about 90 C, accumulate A0) -> Drying -> Complete
   Cite a credible source for it in design.md (not Wikipedia).
 
 ### Faults
-Door opened during a cycle, invalid temperature sensor reading, temperature out
-of range, disagreement between the two temperature sensors, heater timeout, low
-water level, A0 not reached, emergency stop. Fault codes, detection rules and
-priority are in `docs/design.md`.
+Door opened during a cycle, control loop stall, invalid temperature sensor
+reading, temperature out of range, disagreement between the two temperature
+sensors, heater timeout, low water level, A0 not reached, emergency stop. Fault
+codes, detection rules and priority are in `docs/design.md`.
 
 Safe state: heater off, pump off, cycle marked FAIL with a fault code, door
-locked until the chamber is cool. Faults require an explicit acknowledge.
+locked until the fault is acknowledged and the chamber is cool. Faults require
+an explicit acknowledge.
 
 ### Cycle record
 Every cycle, pass or fail, prints a JSON record: cycle id, machine id, program
