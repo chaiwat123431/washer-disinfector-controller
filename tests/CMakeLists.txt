@@ -13,8 +13,9 @@ FetchContent_MakeAvailable(googletest)
 
 add_executable(unit_tests
     A0CalculatorTest.cpp
+    FakeHalTest.cpp
 )
-target_link_libraries(unit_tests PRIVATE core GTest::gtest_main project_warnings)
+target_link_libraries(unit_tests PRIVATE core hal GTest::gtest_main project_warnings)
 
 include(GoogleTest)
 gtest_discover_tests(unit_tests)
