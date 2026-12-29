@@ -30,6 +30,8 @@ enum class State {
     SafeState,
 };
 
+const char* stateName(State state);
+
 struct CycleHal {
     ITemperatureSensor& temperatureA;
     ITemperatureSensor& temperatureB;

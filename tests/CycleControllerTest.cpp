@@ -1096,5 +1096,11 @@ TEST_F(CycleControllerTest, LastRecordStaysUntilTheNextCycleEnds) {
     EXPECT_EQ(controller->lastRecord().result, CycleResult::Pass);
 }
 
+TEST(StateNameTest, NamesMatchTheEnum) {
+    EXPECT_STREQ(stateName(State::Idle), "Idle");
+    EXPECT_STREQ(stateName(State::ThermalDisinfection), "ThermalDisinfection");
+    EXPECT_STREQ(stateName(State::SafeState), "SafeState");
+}
+
 }  // namespace
 }  // namespace wdc

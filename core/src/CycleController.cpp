@@ -35,6 +35,30 @@ int recordPhaseIndex(State state) {
 
 }  // namespace
 
+const char* stateName(State state) {
+    switch (state) {
+    case State::Idle:
+        return "Idle";
+    case State::DoorLocked:
+        return "DoorLocked";
+    case State::PreWash:
+        return "PreWash";
+    case State::Wash:
+        return "Wash";
+    case State::Rinse:
+        return "Rinse";
+    case State::ThermalDisinfection:
+        return "ThermalDisinfection";
+    case State::Drying:
+        return "Drying";
+    case State::Complete:
+        return "Complete";
+    case State::SafeState:
+        return "SafeState";
+    }
+    return "Unknown";
+}
+
 CycleController::CycleController(const CycleConfig& config, const CycleHal& hal)
     : config_(config),
       hal_(hal),
