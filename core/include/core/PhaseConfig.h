@@ -31,6 +31,7 @@ struct CycleConfig {
     double heaterHysteresisC = 1.0;
     double a0MinTemperatureC = 65.0;
     double a0Target = 3000.0;
+    std::uint64_t maxUpdateIntervalMs = 1'000;
     std::uint64_t maxA0SampleGapMs = 1'000;
     double doorUnlockBelowC = 50.0;
     SensorConfig sensors;

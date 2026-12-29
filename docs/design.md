@@ -124,12 +124,13 @@ the heater is controlled.
 |---|---|---|---|
 | 1 | EMERGENCY_STOP | E-stop button pressed | DoorLocked to Drying |
 | 2 | DOOR_OPENED | Door sensor reports open | DoorLocked to Drying |
-| 3 | SENSOR_INVALID | A sensor read fails or is outside -10 to 150 C (S) | DoorLocked to Drying |
-| 4 | SENSOR_DISAGREEMENT | Both sensors valid and differ by more than 2 C (S) | DoorLocked to Drying |
-| 5 | TEMP_OUT_OF_RANGE | Highest reading above maxTemp at any time, or lowest reading below minTemp after the range was reached. A reading exactly at a limit is in range. | PreWash to Drying |
-| 6 | LOW_WATER_LEVEL | Water level sensor reports low | PreWash to ThermalDisinfection |
-| 7 | HEATER_TIMEOUT | Range not reached and more than the max time to reach has passed since phase entry | PreWash to ThermalDisinfection |
-| 8 | A0_NOT_REACHED | ThermalDisinfection hold time done with A0 below target | ThermalDisinfection |
+| 3 | CONTROL_LOOP_STALL | More than 1 s (S) passed since the previous update | DoorLocked to Drying |
+| 4 | SENSOR_INVALID | A sensor read fails or is outside -10 to 150 C (S) | DoorLocked to Drying |
+| 5 | SENSOR_DISAGREEMENT | Both sensors valid and differ by more than 2 C (S) | DoorLocked to Drying |
+| 6 | TEMP_OUT_OF_RANGE | Highest reading above maxTemp at any time, or lowest reading below minTemp after the range was reached. A reading exactly at a limit is in range. | PreWash to Drying |
+| 7 | LOW_WATER_LEVEL | Water level sensor reports low | PreWash to ThermalDisinfection |
+| 8 | HEATER_TIMEOUT | Range not reached and more than the max time to reach has passed since phase entry | PreWash to ThermalDisinfection |
+| 9 | A0_NOT_REACHED | ThermalDisinfection hold time done with A0 below target | ThermalDisinfection |
 
 In SafeState the heater and pump are off, the result is FAIL and the door stays
 locked until the fault is acknowledged, the chamber is below 50 C (S) and the
@@ -243,18 +244,17 @@ A0 = sum of 10^((T - 80) / z) * dt
 - Time without measurements does not count. If more than 1 s (S) passed since
   the previous update, that interval adds nothing to A0. Otherwise a stalled
   control loop would credit a whole gap with the temperature measured at its
-  end. An interval of exactly 1 s still counts.
+  end. An interval of exactly 1 s still counts. Such an interval is also a
+  CONTROL_LOOP_STALL fault (DR-018); this rule stays as a second protection, so
+  the A0 in the cycle record never includes the stalled interval.
 
-**A0_NOT_REACHED is an independent final check.** With the default config and
-a control loop that runs every 100 ms, it cannot happen: in the 90 to 95 C
-band, 300 s always gives A0 >= 3000, and a drop below 90 C after the range is
-reached triggers TEMP_OUT_OF_RANGE first. It can still happen in two ways:
-- a wrong configuration, for example a hold time that is too short;
-- a control loop stall: the hold time is measured with the monotonic clock and
-  keeps running, but an interval of more than 1 s adds no A0. A long stall can
-  complete the hold time without enough A0.
-
-Both cases are tested.
+**A0_NOT_REACHED is an independent final check.** With the default config it
+cannot happen: in the 90 to 95 C band, 300 s always gives A0 >= 3000, and a drop
+below 90 C after the range is reached triggers TEMP_OUT_OF_RANGE first. A
+control loop stall that would complete the hold time without adding A0 is now
+caught earlier as CONTROL_LOOP_STALL, which has a higher priority. So
+A0_NOT_REACHED only happens with a wrong configuration, for example a hold time
+that is too short. This is tested with a 10 s hold time.
 
 **Sources:** The ISO 15883-1 text was not read directly (it is not freely
 available). Both sources below describe the A0 concept defined there.
@@ -442,8 +442,26 @@ never occur in the same update, so their order is not tested:
   TEMP_OUT_OF_RANGE comes first.
 - HEATER_TIMEOUT in Rinse: Wash ends between 50 and 60 C, inside the Rinse
   range of 5 to 60 C, so the same argument applies.
-- A0_NOT_REACHED: only through a wrong configuration or a control loop stall
-  (DR-010).
+- A0_NOT_REACHED: only through a wrong configuration (DR-010).
 
 These checks stay, because they protect against a changed configuration and
 against sensor values that jump.
+
+## DR-018: Control loop stall
+
+**Decision:** CONTROL_LOOP_STALL is raised in DoorLocked to Drying when more
+than 1 s (S) passed since the previous update. Its priority is right after
+DOOR_OPENED. An interval of exactly 1 s is not a fault. The A0 gap rule
+(DR-010) is kept as a second protection.
+
+**Why:** During a stall nothing is measured. Hold times would keep running on
+the monotonic clock and could complete a phase without any measurement, and
+A0 would be credited for a gap. The stall fault stops the cycle instead of
+trusting time without data. It comes before the sensor and temperature faults
+because their values were not observed during the gap.
+
+**Limit of a software check:** The fault is only detected when the loop runs
+again. During the stall itself the software cannot switch the heater off. A
+real machine needs a hardware watchdog that cuts the outputs when the software
+stops, and an independent thermal cutout that removes heater power on
+overtemperature without any software. This simulator has neither.
