@@ -14,6 +14,7 @@ FetchContent_MakeAvailable(googletest)
 add_executable(unit_tests
     A0CalculatorTest.cpp
     CycleControllerTest.cpp
+    CycleRecordTest.cpp
     FakeHalTest.cpp
     HeaterControlTest.cpp
     SensorValidatorTest.cpp

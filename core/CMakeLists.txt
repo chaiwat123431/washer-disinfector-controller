@@ -1,6 +1,8 @@
 add_library(core
     src/A0Calculator.cpp
     src/CycleController.cpp
+    src/CycleRecord.cpp
+    src/FaultCode.cpp
     src/HeaterControl.cpp
     src/SensorValidator.cpp
 )

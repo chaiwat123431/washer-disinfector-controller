@@ -999,5 +999,102 @@ TEST_F(CycleControllerTest, StallInSafeStateKeepsFirstFault) {
     expectSafeState(FaultCode::DoorOpened);
 }
 
+// Cycle record
+
+TEST_F(CycleControllerTest, NoRecordWhileACycleRuns) {
+    advanceTo(State::Drying);
+
+    EXPECT_EQ(controller->recordCount(), 0u);
+}
+
+TEST_F(CycleControllerTest, PassRecordAfterFullCycle) {
+    clock.wallClockSeconds = 1767225600;
+    advanceTo(State::Complete);
+    const CycleRecord& record = controller->lastRecord();
+
+    EXPECT_EQ(controller->recordCount(), 1u);
+    EXPECT_EQ(record.result, CycleResult::Pass);
+    EXPECT_EQ(record.faultCode, FaultCode::None);
+    EXPECT_STREQ(record.cycleId, "WD-SIM-01-1767225600-1");
+    EXPECT_STREQ(record.machineId, "WD-SIM-01");
+    EXPECT_STREQ(record.programName, "Standard");
+    EXPECT_EQ(record.startEpochS, 1767225600);
+    EXPECT_EQ(record.durationMs, 900'600u);
+    EXPECT_DOUBLE_EQ(record.a0, controller->a0());
+    EXPECT_DOUBLE_EQ(record.minTemperatureC, 20.0);
+    EXPECT_DOUBLE_EQ(record.maxTemperatureC, 92.0);
+
+    const std::uint64_t expected[kRecordPhaseCount][2] = {
+        {0, 100},           {100, 120'200},     {120'200, 420'300},
+        {420'300, 480'400}, {480'400, 780'500}, {780'500, 900'600},
+    };
+    for (std::size_t i = 0; i < kRecordPhaseCount; ++i) {
+        EXPECT_TRUE(record.phases[i].entered) << i;
+        EXPECT_EQ(record.phases[i].startMs, expected[i][0]) << i;
+        EXPECT_EQ(record.phases[i].endMs, expected[i][1]) << i;
+    }
+}
+
+TEST_F(CycleControllerTest, FailRecordStopsAtTheFault) {
+    clock.wallClockSeconds = 1767225600;
+    advanceTo(State::Wash);
+    setTemperature(55.5);
+    step();
+    clock.wallClockSeconds = 1767225700;
+    door.closed = false;
+    step();
+    const CycleRecord& record = controller->lastRecord();
+
+    EXPECT_EQ(controller->recordCount(), 1u);
+    EXPECT_EQ(record.result, CycleResult::Fail);
+    EXPECT_EQ(record.faultCode, FaultCode::DoorOpened);
+    EXPECT_EQ(record.endEpochS, 1767225700);
+    EXPECT_EQ(record.phases[2].endMs, record.durationMs);
+    EXPECT_FALSE(record.phases[3].entered);
+    EXPECT_FALSE(record.phases[4].entered);
+    EXPECT_FALSE(record.phases[5].entered);
+    EXPECT_DOUBLE_EQ(record.maxTemperatureC, 55.5);
+}
+
+TEST_F(CycleControllerTest, RecordIsWrittenOncePerCycle) {
+    advanceTo(State::Wash);
+    door.closed = false;
+    step();
+    door.closed = true;
+    runFor(1'000);
+    pressAcknowledge();
+    ASSERT_EQ(controller->state(), State::Idle);
+    EXPECT_EQ(controller->recordCount(), 1u);
+
+    advanceTo(State::Complete);
+    EXPECT_EQ(controller->recordCount(), 2u);
+    setTemperature(20.0);
+    runFor(1'000);
+    EXPECT_EQ(controller->state(), State::Idle);
+    EXPECT_EQ(controller->recordCount(), 2u);
+}
+
+TEST_F(CycleControllerTest, CounterInCycleIdIncrementsAndUnknownClockIsZero) {
+    advanceTo(State::Complete);
+    EXPECT_STREQ(controller->lastRecord().cycleId, "WD-SIM-01-0-1");
+    EXPECT_EQ(controller->lastRecord().startEpochS, 0);
+
+    setTemperature(20.0);
+    step();
+    advanceTo(State::Complete);
+    EXPECT_STREQ(controller->lastRecord().cycleId, "WD-SIM-01-0-2");
+}
+
+TEST_F(CycleControllerTest, LastRecordStaysUntilTheNextCycleEnds) {
+    advanceTo(State::Complete);
+    setTemperature(20.0);
+    step();
+
+    advanceTo(State::Wash);
+
+    EXPECT_STREQ(controller->lastRecord().cycleId, "WD-SIM-01-0-1");
+    EXPECT_EQ(controller->lastRecord().result, CycleResult::Pass);
+}
+
 }  // namespace
 }  // namespace wdc
