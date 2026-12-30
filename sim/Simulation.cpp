@@ -1,5 +1,6 @@
 #include "Simulation.h"
 
+#include "DemoProgram.h"
 #include "SimHal.h"
 #include "ThermalModel.h"
 
@@ -73,10 +74,14 @@ std::string lowerCase(const char* text) {
     return result;
 }
 
+std::uint64_t timeScaleFor(const SimOptions& options) {
+    return options.demoProgram ? kDemoTimeScale : 1;
+}
+
 CycleConfig makeConfig(const SimOptions& options) {
-    CycleConfig config;
+    CycleConfig config = options.demoProgram ? demoConfig() : CycleConfig{};
     if (options.fault == FaultCode::A0NotReached) {
-        config.thermalDisinfection.holdTimeMs = kShortThermalHoldMs;
+        config.thermalDisinfection.holdTimeMs = kShortThermalHoldMs / timeScaleFor(options);
     }
     return config;
 }
@@ -85,6 +90,7 @@ class Simulation {
 public:
     explicit Simulation(const SimOptions& options)
         : options_(options),
+          timeScale_(timeScaleFor(options)),
           config_(makeConfig(options)),
           model_(kStartTemperatureC),
           clock_(static_cast<std::int64_t>(std::time(nullptr))),
@@ -104,6 +110,7 @@ private:
     void log(const char* format, ...);
 
     SimOptions options_;
+    std::uint64_t timeScale_;
     CycleConfig config_;
     ThermalModel model_;
     SimClock clock_;
@@ -128,7 +135,11 @@ int Simulation::run() {
     bool injected = options_.fault == FaultCode::None || options_.fault == FaultCode::A0NotReached;
     if (options_.fault == FaultCode::A0NotReached) {
         log("config: ThermalDisinfection hold time shortened to %.0f s",
-            kShortThermalHoldMs / 1000.0);
+            static_cast<double>(config_.thermalDisinfection.holdTimeMs) / 1000.0);
+    }
+
+    if (options_.demoProgram) {
+        log("Demo program: for demonstration only, not a real disinfection cycle");
     }
 
     State state = controller_.state();
@@ -141,7 +152,7 @@ int Simulation::run() {
 
     while (clock_.monotonicMs() < kMaxSimulatedMs) {
         if (!injected && state == injection.phase &&
-            clock_.monotonicMs() - stateEnteredMs >= injection.afterMs) {
+            clock_.monotonicMs() - stateEnteredMs >= injection.afterMs / timeScale_) {
             injectFault();
             injected = true;
         }
@@ -199,7 +210,7 @@ void Simulation::step() {
     if (startButton_.pressed) {
         log(nextMs == kStartPressMs ? "operator: presses Start" : "operator: presses Reset");
     }
-    model_.step(static_cast<double>(stepMs) / 1000.0, heater_.producesHeat());
+    model_.step(static_cast<double>(stepMs * timeScale_) / 1000.0, heater_.producesHeat());
     controller_.update();
 }
 

@@ -1,0 +1,2 @@
+# Libraries for the project on wokwi.com
+LiquidCrystal I2C@1.1.2

@@ -3,7 +3,9 @@
 Every cycle, PASS or FAIL, produces one cycle record. The controller fills a
 fixed-size `CycleRecord` (`core/include/core/CycleRecord.h`) once per cycle, at
 the moment it enters Complete or SafeState. `writeCycleRecordJson()` turns it
-into JSON. The simulator prints that JSON as one line on stdout.
+into JSON. The simulator prints that JSON as one line on stdout. The ESP32
+firmware prints it as one line on the serial port, between log lines that start
+with `#`.
 
 Other programs read these records, so the format is stable. Any change that
 removes, renames or changes the meaning of a field increases `schemaVersion`.
@@ -19,7 +21,7 @@ certified medical equipment.
 | `schemaVersion` | integer | | Format version. Currently `1`. |
 | `cycleId` | string | | `<machineId>-<startEpochS>-<counter>`, see below. |
 | `machineId` | string | | Machine identifier from the config, at most 31 bytes. |
-| `programName` | string | | Program name from the config, at most 31 bytes. |
+| `programName` | string | | Program name from the config, at most 31 bytes. `Standard` or `Demo`. A `Demo` record is from a short demonstration program and never shows a real disinfection cycle. |
 | `startEpochS` | integer or null | s | Unix time (UTC) when the cycle started. `null` when the wall clock is unknown. |
 | `endEpochS` | integer or null | s | Unix time (UTC) when the record was written. `null` when the wall clock is unknown. |
 | `durationMs` | integer | ms | Time from cycle start to the end of the cycle, from the monotonic clock. |
