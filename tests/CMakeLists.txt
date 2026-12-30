@@ -15,20 +15,24 @@ add_executable(unit_tests
     A0CalculatorTest.cpp
     CycleControllerTest.cpp
     CycleRecordTest.cpp
+    DemoProgramTest.cpp
     FakeHalTest.cpp
     HeaterControlTest.cpp
+    SensorOffsetsTest.cpp
     SensorValidatorTest.cpp
+    # The only firmware logic without Arduino dependencies.
+    ${PROJECT_SOURCE_DIR}/firmware/src/SensorOffsets.cpp
 )
-target_link_libraries(unit_tests PRIVATE core hal GTest::gtest_main project_warnings)
+target_include_directories(unit_tests PRIVATE ${PROJECT_SOURCE_DIR}/firmware/src)
+target_link_libraries(unit_tests PRIVATE core hal sim_model GTest::gtest_main project_warnings)
 
 include(GoogleTest)
 gtest_discover_tests(unit_tests)
 
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
-    foreach(case
+    set(cycle_cases
         normal
-        bad-arguments
         emergency_stop
         door_opened
         control_loop_stall
@@ -39,10 +43,17 @@ if(Python3_FOUND)
         heater_timeout
         a0_not_reached
     )
-        add_test(NAME simulator.${case}
+    function(add_simulator_test name program case)
+        add_test(NAME ${name}
             COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/check_simulator.py
-                    $<TARGET_FILE:simulator> ${case}
+                    $<TARGET_FILE:simulator> ${program} ${case}
         )
+    endfunction()
+
+    add_simulator_test(simulator.bad-arguments standard bad-arguments)
+    foreach(case ${cycle_cases})
+        add_simulator_test(simulator.${case} standard ${case})
+        add_simulator_test(simulator.demo.${case} demo ${case})
     endforeach()
 else()
     message(WARNING "Python 3 not found, simulator tests are skipped")

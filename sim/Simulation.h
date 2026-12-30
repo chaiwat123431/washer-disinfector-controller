@@ -12,6 +12,7 @@ constexpr int kExitUsage = 2;
 
 struct SimOptions {
     FaultCode fault = FaultCode::None;
+    bool demoProgram = false;
     // Simulated seconds per real second. Ignored when maxSpeed is set.
     double speed = 1.0;
     bool maxSpeed = false;

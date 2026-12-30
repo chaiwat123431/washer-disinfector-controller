@@ -22,3 +22,31 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: platformio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: pip install platformio==6.2.0
+
+      - name: Build firmware
+        run: pio run -e esp32
+
+      - name: Generate the Wokwi files
+        run: python3 firmware/tools/make_wokwi_files.py
+
+      - name: Build the Wokwi files
+        run: pio run -e wokwi
+        env:
+          PLATFORMIO_SRC_DIR: build/wokwi

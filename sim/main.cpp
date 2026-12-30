@@ -9,11 +9,14 @@ namespace {
 
 void printUsage(std::FILE* out) {
     std::fprintf(out,
-                 "Usage: simulator [--fault <name>] [--speed <factor|max>] [--help]\n"
+                 "Usage: simulator [--program <name>] [--fault <name>]\n"
+                 "                 [--speed <factor|max>] [--help]\n"
                  "\n"
                  "Runs one washer-disinfector cycle on a simulated machine.\n"
                  "Logs go to stderr, the JSON cycle record to stdout.\n"
                  "\n"
+                 "  --program <name> standard (default) or demo, a short cycle for\n"
+                 "                   demonstration only, not a real disinfection cycle\n"
                  "  --fault <name>   inject one fault during the cycle\n"
                  "  --speed <value>  simulated seconds per real second (default 1),\n"
                  "                   or max to run without waiting\n"
@@ -62,6 +65,14 @@ int main(int argc, char** argv) {
             if (!wdc::sim::parseFaultName(name, options.fault)) {
                 return usageError("unknown fault: ", name);
             }
+            continue;
+        }
+        if (arg == "--program" && hasValue) {
+            const std::string name = argv[++i];
+            if (name != "standard" && name != "demo") {
+                return usageError("unknown program: ", name);
+            }
+            options.demoProgram = name == "demo";
             continue;
         }
         if (arg == "--speed" && hasValue) {

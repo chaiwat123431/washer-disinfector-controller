@@ -50,8 +50,13 @@ and documented in `docs/cycle-record.md`.
   IHeater, IPump, IClock, IButton (used for Start/Reset and emergency stop).
 - `sim/`: PC implementation, simple thermal model and CLI, for example
   `./simulator --fault heater_timeout --speed 60`.
-- `firmware/`: ESP32 (Arduino) for Wokwi with LCD, LEDs, door button, emergency
-  stop button, Start/Reset button and two potentiometers (one per sensor).
+- `firmware/`: ESP32 (Arduino) for Wokwi with LCD, LEDs, slide switches for door
+  and water level, emergency stop button and Start/Reset button. It runs the
+  short Demo program (demonstration only, not a real disinfection cycle).
+  - The chamber temperature comes from the ThermalModel in `sim/`, driven by the
+    controller's heater output, so a cycle runs by itself after Start.
+  - Two potentiometers add an offset to one sensor each, with a dead zone around
+    the centre meaning zero. One turned: disagreement. Both turned: out of range.
 - `tests/`: GoogleTest via FetchContent, with fake HAL and fake clock.
 
 ## Design decisions

@@ -21,8 +21,9 @@ are linked only to our own targets, so third-party code such as GoogleTest is
 built with its own settings.
 
 **Alternatives:** Plain Makefiles (less portable), PlatformIO only (does not
-suit the PC simulator and tests), `-Werror` everywhere (a new local compiler
-version could break the build; it is enabled in CI only, see DR-011).
+suit the PC simulator and tests; it builds only the firmware, see DR-022),
+`-Werror` everywhere (a new local compiler version could break the build; it is
+enabled in CI only, see DR-011).
 
 ## DR-002: GoogleTest via FetchContent
 
@@ -274,9 +275,10 @@ available). Both sources below describe the A0 concept defined there.
 
 ## DR-011: Continuous integration with GitHub Actions
 
-**Decision:** One Ubuntu job runs on every pull request and on pushes to main:
-configure, build, then `ctest --output-on-failure`. CI configures with
-`-DWDC_WARNINGS_AS_ERRORS=ON`, which adds `-Werror` (`/WX` on MSVC) to the
+**Decision:** Two Ubuntu jobs run on every pull request and on pushes to main.
+`firmware` builds the ESP32 firmware and the generated Wokwi files (DR-022).
+`build-and-test` does configure, build, then `ctest --output-on-failure`. It
+configures with `-DWDC_WARNINGS_AS_ERRORS=ON`, which adds `-Werror` (`/WX` on MSVC) to the
 `project_warnings` target only. The workflow token has read-only permissions.
 
 **Why:** Every change is built and tested on a clean machine before merge.
@@ -464,7 +466,8 @@ because their values were not observed during the gap.
 again. During the stall itself the software cannot switch the heater off. A
 real machine needs a hardware watchdog that cuts the outputs when the software
 stops, and an independent thermal cutout that removes heater power on
-overtemperature without any software. This simulator has neither.
+overtemperature without any software. The firmware uses the ESP32 task watchdog
+(DR-022), which only covers part of this. There is no thermal cutout.
 
 ## DR-019: Cycle record
 
@@ -496,7 +499,7 @@ directly from the controller (the core would depend on an output stream).
 ## DR-020: PC simulator
 
 **Decision:** `sim/` builds the `simulator` executable:
-`simulator [--fault <name>] [--speed <factor|max>] [--help]`.
+`simulator [--program <standard|demo>] [--fault <name>] [--speed <factor|max>] [--help]`.
 
 - **HAL:** simple PC classes in `SimHal.h`. The clock starts at the real wall
   clock time, so the record has real start and end times.
@@ -509,6 +512,7 @@ directly from the controller (the core would depend on an output stream).
   `--speed` only decides how long to sleep between steps (simulated seconds per
   real second, default 1). `max` does not sleep. The result does not depend on
   the speed.
+- **Program:** Standard by default. `demo` runs the Demo program (DR-021).
 - **Operator:** presses Start after 1 s. After a FAIL, the operator clears what
   can be cleared 5 s later (releases the e-stop, closes the door, restores
   water, stops the hot water inlet), presses Reset after 10 s, and the run ends
@@ -532,9 +536,12 @@ names in lower case.
 | heater_timeout | Heater element broken from the start of PreWash; Wash cannot reach 50 C |
 | a0_not_reached | No injection: the ThermalDisinfection hold time is shortened to 10 s |
 
+With the Demo program, the injection times and the shortened hold time are
+divided by 10 as well.
+
 **Tests:** CTest runs `tests/check_simulator.py` for the normal cycle and for
-every fault. It checks the exit code, that stdout is exactly one line of valid
-JSON, the result and fault code, and that the log shows the door unlocking. A
+every fault, with both programs. It checks the exit code, that stdout is exactly
+one line of valid JSON, the result and fault code, and that the log shows the door unlocking. A
 separate case checks that wrong arguments give exit code 2 and no stdout. These
 tests need Python 3 and are skipped with a warning if it is not found.
 
@@ -542,3 +549,116 @@ tests need Python 3 and are skipped with a warning if it is not found.
 check each fault. The simulator is PC-only code, so it may use `std::string`
 and the C++ standard library freely; the no-allocation rule applies to `core/`.
 
+## DR-021: Demo program
+
+**The Demo program is for demonstration only. It is not a real disinfection
+cycle.** Its A0 target of 300 is far below the default target of 3000.
+
+**Decision:** `demoConfig()` in `sim/DemoProgram.h` takes the Standard config
+and divides every hold time, every max time to reach and the A0 target by 10
+(S). The thermal model runs 10 times faster (S). Nothing else changes except
+the program name.
+
+| | Standard | Demo |
+|---|---|---|
+| PreWash / Wash / Rinse hold time | 120 / 300 / 60 s | 12 / 30 / 6 s |
+| ThermalDisinfection hold time | 300 s | 30 s |
+| Drying time | 120 s | 12 s |
+| A0 target | 3000 | 300 |
+| Start to Complete with the thermal model | about 18 min | about 1 min 47 s |
+
+After Complete, the chamber needs about 30 s more to cool below 50 C before the
+door unlocks.
+
+**Why:** A cycle of 18 minutes is too long to show to somebody. Deriving Demo
+from Standard means the temperature limits, sensor limits, stall limit and door
+rule are the same values, not copies that could drift apart. With one factor for
+everything, Demo behaves like Standard played faster: 30 s at 90 C gives exactly
+A0 300, as 300 s gives 3000. A0 itself is calculated from real time, not from
+the faster model time.
+
+**Tests:** One test compares every limit with Standard. Others run the
+controller with the thermal model to PASS, also with update intervals of 130 and
+250 ms, because a slow Wokwi simulation can stretch them.
+
+**Alternatives:** A second full table of values (limits could drift apart),
+running the whole clock faster (the 1 s stall limit would then mean 0.1 s).
+
+## DR-022: ESP32 firmware
+
+**Decision:** `firmware/` runs the Demo program on an ESP32 in the Wokwi
+simulator. `core/` and `hal/` are used unchanged. The firmware adds an ESP32 HAL,
+the LCD, the network time and `main.cpp`.
+
+**Chamber and sensors:**
+- The temperature comes from the `ThermalModel` in `sim/`, driven by the heater
+  output of the controller, so a cycle runs by itself after Start.
+- Each potentiometer adds an error of up to +/- 28 C (S) to one sensor. About
+  5 % of travel on each side of the centre is a dead zone that means zero.
+- A mouse can only turn one knob at a time, so the first one would always cause
+  SENSOR_DISAGREEMENT. New offsets are therefore applied to both sensors
+  together, after neither knob has moved for 3 s (S). One knob turned gives
+  SENSOR_DISAGREEMENT, both turned to the same end gives TEMP_OUT_OF_RANGE.
+- 28 C is enough to pass the 45 C limit in PreWash from 20 C, and keeps the
+  lowest reading above the plausible minimum of -10 C.
+- Both sensors wrong by the same amount before Start is not detected if the
+  start conditions still hold. Two equal sensors cannot reveal a common error;
+  a real machine needs calibration and independent checks.
+
+**Startup:** `setup()` first switches the heater and pump off and locks the door.
+The pin level is set before the pin becomes an output. Until the software runs,
+the pins float, so real hardware needs pull resistors that select the safe level.
+
+**Loop:** There is no `delay()` in the loop. Each pass runs a control update if
+100 ms have passed, and otherwise writes at most one changed character to the
+LCD. A character takes over a millisecond on the 100 kHz I2C bus and a full
+screen over 100 ms, so writing the screen at once would delay the control. The
+buttons are read on every pass and remembered until the next update, so a short
+click on the emergency stop is not missed. The serial buffer holds a whole
+record, so printing does not wait either.
+
+**Inputs:** Door and water switches connect to GND in their good position, with
+pull-ups. A broken wire reads as door open or water low. The emergency stop
+button connects to GND when pressed (S), so a broken wire there is not detected.
+A real one is normally closed and latching (DR-013).
+
+**Task watchdog:** The ESP32 task watchdog resets the chip if no control update
+has finished for 3 s (S). It is fed only after `controller.update()`, not on
+every loop pass, so a loop that still runs but no longer controls is also caught.
+It works together with CONTROL_LOOP_STALL (DR-018): the fault handles a loop that
+was late and came back, the watchdog handles a loop that never comes back. After
+the reset, `setup()` sets the safe outputs, the controller starts in Idle and the
+log says that the watchdog restarted it.
+
+Limits: the outputs keep their last state for up to 3 s, the interrupted cycle
+leaves no record, and the watchdog is inside the chip it supervises. It does not
+replace an external hardware watchdog or a thermal cutout. The simulated chamber
+also starts again at 20 C, while a real one would still be hot.
+
+**Wall clock:** The firmware joins the open Wokwi WiFi and starts NTP when it is
+connected. Nothing waits for it. Until NTP answers, the time is unknown and the
+times in the record are `null`.
+
+**Serial output:** 115200 baud. Lines starting with `#` are logs. The JSON record
+is one line starting with `{`. Boot messages of the chip can also appear.
+
+**Build:** PlatformIO, C++17, platform version pinned to Arduino core 4, the
+major version that the wokwi.com editor refers to. `platformio.ini` is in the
+repo root because it builds `core/` and parts of `sim/` as well.
+
+**Wokwi files:** The web editor does not allow `/` in file names.
+`firmware/tools/make_wokwi_files.py` copies all needed files into one flat folder
+and changes the includes. CI also builds the generated files, with the default
+C++ standard of the core, as wokwi.com is expected to do.
+
+**Tests:** The knob logic has no Arduino dependency and is unit tested, also
+together with the controller and the thermal model. CI only checks that the rest
+of the firmware compiles. Its behaviour has to be checked by hand in Wokwi.
+
+**Alternatives:** A FreeRTOS task for the LCD (needs locking for shared data),
+ESP-IDF without Arduino (more code for the same demo), one potentiometer as the
+temperature itself (the user would have to follow the whole cycle by hand),
+copying files to Wokwi by hand (the copy would get out of date).
+
+**Sources:** Wokwi documentation, https://docs.wokwi.com (ESP32, ESP32 WiFi,
+Libraries, diagram.json).
