@@ -53,7 +53,7 @@
     {
       "type": "wokwi-text",
       "id": "knobAText",
-      "top": -130,
+      "top": -150,
       "left": -380,
       "attrs": {
         "text": "Sensor A offset\n(centre = 0)"
@@ -71,7 +71,7 @@
     {
       "type": "wokwi-text",
       "id": "knobBText",
-      "top": -130,
+      "top": -150,
       "left": -220,
       "attrs": {
         "text": "Sensor B offset\n(centre = 0)"

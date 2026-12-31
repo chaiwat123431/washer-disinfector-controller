@@ -5,6 +5,7 @@ compile_commands.json
 
 # PlatformIO / ESP32
 .pio/
+.venv/
 
 # Editors and IDEs
 .vscode/

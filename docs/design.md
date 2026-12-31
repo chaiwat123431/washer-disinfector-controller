@@ -649,11 +649,15 @@ repo root because it builds `core/` and parts of `sim/` as well.
 **Wokwi files:** The web editor does not allow `/` in file names.
 `firmware/tools/make_wokwi_files.py` copies all needed files into one flat folder
 and changes the includes. CI also builds the generated files, with the default
-C++ standard of the core, as wokwi.com is expected to do.
+C++ standard of the core. The same files build and run on wokwi.com.
 
 **Tests:** The knob logic has no Arduino dependency and is unit tested, also
 together with the controller and the thermal model. CI only checks that the rest
-of the firmware compiles. Its behaviour has to be checked by hand in Wokwi.
+of the firmware compiles. Its behaviour is checked by hand on wokwi.com. Tested
+there: a PASS, DOOR_OPENED, SENSOR_DISAGREEMENT, TEMP_OUT_OF_RANGE,
+EMERGENCY_STOP, LOW_WATER_LEVEL, WiFi and NTP. Not tested there: the watchdog
+reset and the other four faults, which are tested on the PC only. The firmware
+has not run on real hardware.
 
 **Alternatives:** A FreeRTOS task for the LCD (needs locking for shared data),
 ESP-IDF without Arduino (more code for the same demo), one potentiometer as the
